@@ -42,6 +42,9 @@ await section('log — webhook tokens stay out of it', async () => {
     await call(env.port, 'GET', hook);           // wrong method
     await call(env.port, 'POST', `/x${hook}`);   // wrong prefix
     await call(env.port, 'POST', `/${hook}`);    // doubled slash
+    await call(env.port, 'POST', `/%77ebhook/${token}`);
+    assert((await call(env.port, 'POST', `/webhook\\${token}`, {}, 'hi')).status === 202,
+      'a backslash reaches the webhook route too');
 
     const exec = (topic: string, cmd: string) => call(env.port, 'POST', '/exec', asAgent, JSON.stringify({ topic, cmd }));
     await exec('main', '/set $API_KEY = "hush-set"');
@@ -62,6 +65,7 @@ await section('log — webhook tokens stay out of it', async () => {
     assert(/ exec agentId=a topic=main cmd=\/set /.test(text) && text.includes('topic=bash:t cmd=<text>'),
       'the log names the command that ran');
     assert(text.includes("reason=\"invalid topic\"") && text.includes('mcp.transport'), 'both failed calls are logged');
+    assert(/mcp\.transport agentId=a error=SyntaxError at="/.test(text), 'an exception is logged by kind and place');
     const leaked = text.split('\n').filter((line) => line.includes('hush-'));
     assert(leaked.length === 0, `no command text or request body is in the log ${leaked[0] ?? ''}`);
     assert(mode(file) === '600', `the log is readable by its owner only (${mode(file)})`);

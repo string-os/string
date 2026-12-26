@@ -336,6 +336,26 @@ function loggedCmd(cmd: string): string {
   return /^\/[\w.:-]+/.exec(cmd)?.[0] ?? '<text>';
 }
 
+/**
+ * What the log keeps of a path. A webhook URL is a credential, and a mistyped one
+ * still holds the token, so only the routes named here are logged as they came.
+ */
+function loggedPath(pathname: string): string {
+  if (/^\/(agents|sessions|events|capabilities|fs|exec|mcp|describe|health|shutdown)(\/|$)/.test(pathname)) return pathname;
+  return pathname.startsWith('/webhook/') ? '/webhook/<token>' : '<unknown>';
+}
+
+/** What the log keeps of an exception: its kind and place. The message can quote a command, a URL or a body. */
+function loggedError(e: unknown): { error: string; at?: string } {
+  if (!(e instanceof Error)) return { error: typeof e };
+  const { code } = e as NodeJS.ErrnoException;
+  const frames = (e.stack ?? '').replace(e.message, '').split('\n').filter((line) => /^\s+at /.test(line));
+  return {
+    error: typeof code === 'string' ? `${e.name} ${code}` : e.name,
+    at: frames.slice(0, 5).map((line) => line.trim().slice(3)).join(' < '),
+  };
+}
+
 // ─── Agent handlers ───────────────────────────────────────────────────────────
 
 interface ProvisionCapabilitySpec {
@@ -582,9 +602,9 @@ async function handleWebhook(token: string, req: http.IncomingMessage, res: http
     // serialize under the per-event lock; on failure the event stays pending/
     // unmarked and is simply replayed later (at-least-once), so we don't block 202.
     void store.markDelivered(event.id).catch(err =>
-      log.error('events.mark_delivered_failed', { agentId: agent.id, eventId: event.id, err: String(err) }));
+      log.error('events.mark_delivered_failed', { agentId: agent.id, eventId: event.id, ...loggedError(err) }));
     void store.markEmitted(event.id).catch(err =>
-      log.error('events.mark_emitted_failed', { agentId: agent.id, eventId: event.id, err: String(err) }));
+      log.error('events.mark_emitted_failed', { agentId: agent.id, eventId: event.id, ...loggedError(err) }));
   }
   log.info('webhook.event', { agentId: agent.id, eventId: event.id, bytes: byteLength });
   sendJson(res, 202, {
@@ -639,7 +659,7 @@ function handleEventStream(req: http.IncomingMessage, res: http.ServerResponse):
     try {
       deliverable = await store.deliverable(EVENT_REDELIVER_GRACE_MS);
     } catch (err) {
-      log.error('events.stream.backfill_failed', { agentId, err: String(err) });
+      log.error('events.stream.backfill_failed', { agentId, ...loggedError(err) });
       return;
     }
     let replayed = 0;
@@ -656,12 +676,12 @@ function handleEventStream(req: http.IncomingMessage, res: http.ServerResponse):
         if (wasEmittedBefore) out = asReplay(emitted ?? ev);
         else if (emitted) out = emitted;
       } catch (err) {
-        log.error('events.mark_emitted_failed', { agentId, eventId: ev.id, err: String(err) });
+        log.error('events.mark_emitted_failed', { agentId, eventId: ev.id, ...loggedError(err) });
       }
       sseEvent(res, 'event', out);
       replayed++;
       await store.markDelivered(ev.id).catch(err =>
-        log.error('events.mark_delivered_failed', { agentId, eventId: ev.id, err: String(err) }));
+        log.error('events.mark_delivered_failed', { agentId, eventId: ev.id, ...loggedError(err) }));
     }
     if (replayed > 0) log.info('events.stream.backfill', { agentId, replayed });
   })();
@@ -827,7 +847,7 @@ function ensureAgentAuto(agentId: string): Agent {
   } catch (e) {
     // mkdir failures land here only on permissions/IO. Surface them as logs;
     // the subsequent registry write will fail too and the caller will 500.
-    log.error('agent.auto_register.mkdir_failed', { agentId, home, error: String(e) });
+    log.error('agent.auto_register.mkdir_failed', { agentId, home, ...loggedError(e) });
   }
   agents.register({
     id: agentId,
@@ -1093,7 +1113,7 @@ async function executeCommand(
     sseEvent(res, 'content', `re: ${reqLabel}${cmdLabel}\nERROR(INTERNAL_ERROR): ${String(e)}`);
     log.error('exec', {
       agentId, topic, cmd: loggedCmd(cmd),
-      message: String(e), stack: (e as Error).stack ?? '', durationMs,
+      ...loggedError(e), durationMs,
     });
   } finally {
     state.executing = false;
@@ -1162,7 +1182,7 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse): P
         topic,
       };
     } catch (e) {
-      log.error('mcp.exec.internal', { agentId, topic, error: String(e) });
+      log.error('mcp.exec.internal', { agentId, topic, ...loggedError(e) });
       return {
         ok: false,
         code: 'INTERNAL_ERROR',
@@ -1188,8 +1208,7 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse): P
     const parsedBody = body ? JSON.parse(body) : undefined;
     await transport.handleRequest(req, res, parsedBody);
   } catch (e) {
-    // A JSON error quotes part of the request body.
-    log.error('mcp.transport', { agentId, error: e instanceof SyntaxError ? 'invalid JSON body' : String(e) });
+    log.error('mcp.transport', { agentId, ...loggedError(e) });
     if (!res.headersSent) sendJson(res, 500, { error: String(e) });
   }
 }
@@ -1566,9 +1585,7 @@ function createServer(): http.Server {
     const method = req.method ?? 'GET';
 
     const reqUserId = req.headers['x-agent-id'] as string | undefined;
-    // A webhook URL is a credential: its path holds the agent's token.
-    const loggedPath = /\/webhook\//i.test(req.url ?? '') ? '/webhook/<token>' : pathname;
-    log.info('request', { method, path: loggedPath, agentId: reqUserId ?? '' });
+    log.info('request', { method, path: loggedPath(pathname), agentId: reqUserId ?? '' });
 
     try {
       // ── System plane: fs verbs (capability-gated) ──
@@ -1652,7 +1669,7 @@ function createServer(): http.Server {
         sendJson(res, 404, { error: `Not found: ${method} ${pathname}` });
       }
     } catch (e) {
-      log.error('internal', { message: String(e), stack: (e as Error).stack ?? '' });
+      log.error('internal', loggedError(e));
       if (!res.headersSent) sendJson(res, 500, { error: String(e) });
     }
   });
@@ -1674,7 +1691,7 @@ async function sweepAllAgentEvents(): Promise<void> {
       purgedStale += r.purgedStale;
       homes++;
     } catch (err) {
-      log.error('events.sweep_failed', { agentId: agent.id, err: String(err) });
+      log.error('events.sweep_failed', { agentId: agent.id, ...loggedError(err) });
     }
   }
   if (purgedAcked > 0 || purgedStale > 0) {

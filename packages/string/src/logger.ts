@@ -53,7 +53,12 @@ class FileLogger {
     // to new files, so files left by an older version are tightened here.
     fs.mkdirSync(opts.dir, { recursive: true, mode: 0o700 });
     for (const file of [this.filePath, this.filePath + '.1']) {
-      try { fs.chmodSync(file, 0o600); } catch { /* not there yet */ }
+      try {
+        fs.chmodSync(file, 0o600);
+      } catch (e) {
+        const { code } = e as NodeJS.ErrnoException;
+        if (code !== 'ENOENT') console.error(`[log] ${file} may be readable by other users: cannot change its mode (${code})`);
+      }
     }
     this.stream = fs.createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
   }
