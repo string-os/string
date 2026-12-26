@@ -210,3 +210,19 @@ export async function startDaemon(env: DaemonEnv, extraEnv: NodeJS.ProcessEnv = 
   }
   throw new Error(`daemon did not come up after ${MAX_ATTEMPTS} attempts on fresh free ports`);
 }
+
+export interface Answer { status: number; headers: http.IncomingHttpHeaders; body: string }
+
+/** One request to a test daemon. */
+export function call(port: number, method: string, target: string, headers: Record<string, string> = {}, body?: string): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    // A connection of its own: the suite can stall longer than the daemon keeps an idle one open.
+    const req = http.request({ host: '127.0.0.1', port, method, path: target, headers, agent: false }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}

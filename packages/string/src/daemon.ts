@@ -328,6 +328,14 @@ function truncateCmd(cmd: string): string {
   return firstLine.length > 80 ? firstLine.slice(0, 77) + '...' : firstLine;
 }
 
+/**
+ * What the log keeps of a command: its name. The rest can hold a secret
+ * (`/set $KEY = "..."`, a URL with a token, a shell line).
+ */
+function loggedCmd(cmd: string): string {
+  return /^\/[\w.:-]+/.exec(cmd)?.[0] ?? '<text>';
+}
+
 // ─── Agent handlers ───────────────────────────────────────────────────────────
 
 interface ProvisionCapabilitySpec {
@@ -938,7 +946,8 @@ async function handleExec(
   const rawTopic = (data.topic ?? '').trim();
   const parsed = parseTopic(rawTopic);
   if (!parsed) {
-    log.error('exec.validation', { reason: 'invalid topic', agentId, topic: rawTopic });
+    // Not the topic itself: swapped arguments put the command there. The answer names it.
+    log.error('exec.validation', { reason: 'invalid topic', agentId });
     sendJson(res, 400, { error: `Invalid topic: ${rawTopic}` });
     return;
   }
@@ -987,14 +996,14 @@ async function handleExec(
       };
 
       state.queue.push(item);
-      log.info('exec.queued', { agentId, topic, cmd: cmdLabel, queueLength: state.queue.length });
+      log.info('exec.queued', { agentId, topic, cmd: loggedCmd(cmd), queueLength: state.queue.length });
     });
 
     if (aborted) {
       // Remove from queue if still there
       const idx = state.queue.indexOf(item);
       if (idx !== -1) state.queue.splice(idx, 1);
-      log.info('exec.queue_timeout', { agentId, topic, cmd: cmdLabel });
+      log.info('exec.queue_timeout', { agentId, topic, cmd: loggedCmd(cmd) });
       if (!res.headersSent && !res.writableEnded) {
         sendJson(res, 504, { error: 'QUEUE_TIMEOUT', message: 'Timed out waiting in queue.' });
       }
@@ -1057,7 +1066,7 @@ async function executeCommand(
     sseEvent(res, 'head', head);
 
     log.info('exec', {
-      agentId, topic, cmd: cmdLabel,
+      agentId, topic, cmd: loggedCmd(cmd),
       ok: result.ok, code: result.code ?? '', durationMs,
     });
 
@@ -1083,7 +1092,7 @@ async function executeCommand(
     sseEvent(res, 'head', head);
     sseEvent(res, 'content', `re: ${reqLabel}${cmdLabel}\nERROR(INTERNAL_ERROR): ${String(e)}`);
     log.error('exec', {
-      agentId, topic, cmd: cmdLabel,
+      agentId, topic, cmd: loggedCmd(cmd),
       message: String(e), stack: (e as Error).stack ?? '', durationMs,
     });
   } finally {
@@ -1143,7 +1152,7 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse): P
       const result = await runtime.browser.exec(cmd, topic, parsed.type);
       const durationMs = Date.now() - t0;
       log.info('mcp.exec', {
-        agentId, topic, cmd: truncateCmd(cmd),
+        agentId, topic, cmd: loggedCmd(cmd),
         ok: result.ok, code: result.code ?? '', durationMs,
       });
       return {
@@ -1179,7 +1188,8 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse): P
     const parsedBody = body ? JSON.parse(body) : undefined;
     await transport.handleRequest(req, res, parsedBody);
   } catch (e) {
-    log.error('mcp.transport', { agentId, error: String(e) });
+    // A JSON error quotes part of the request body.
+    log.error('mcp.transport', { agentId, error: e instanceof SyntaxError ? 'invalid JSON body' : String(e) });
     if (!res.headersSent) sendJson(res, 500, { error: String(e) });
   }
 }
@@ -1556,7 +1566,9 @@ function createServer(): http.Server {
     const method = req.method ?? 'GET';
 
     const reqUserId = req.headers['x-agent-id'] as string | undefined;
-    log.info('request', { method, path: pathname, agentId: reqUserId ?? '' });
+    // A webhook URL is a credential: its path holds the agent's token.
+    const loggedPath = /\/webhook\//i.test(req.url ?? '') ? '/webhook/<token>' : pathname;
+    log.info('request', { method, path: loggedPath, agentId: reqUserId ?? '' });
 
     try {
       // ── System plane: fs verbs (capability-gated) ──

@@ -3,26 +3,10 @@
  * browser can call 127.0.0.1. Local clients must keep working.
  */
 import fs from 'fs';
-import http from 'http';
 import os from 'os';
 import path from 'path';
 import { assert, section } from './runner.js';
-import { startDaemon, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
-
-interface Answer { status: number; headers: http.IncomingHttpHeaders; body: string }
-
-function call(port: number, method: string, target: string, headers: Record<string, string> = {}, body?: string): Promise<Answer> {
-  return new Promise((resolve, reject) => {
-    // A connection of its own: the suite can stall longer than the daemon keeps an idle one open.
-    const req = http.request({ host: '127.0.0.1', port, method, path: target, headers, agent: false }, (res) => {
-      let text = '';
-      res.on('data', (c) => (text += c));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
-    });
-    req.on('error', reject);
-    req.end(body);
-  });
-}
+import { call, startDaemon, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
 
 await section('request guard — web pages are refused, local clients are not', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-guard-'));

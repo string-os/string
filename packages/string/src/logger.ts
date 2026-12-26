@@ -49,8 +49,13 @@ class FileLogger {
     this.maxSize = opts.maxSize ?? 10 * 1024 * 1024;
     this.toStdout = opts.stdout ?? true;
 
-    fs.mkdirSync(opts.dir, { recursive: true });
-    this.stream = fs.createWriteStream(this.filePath, { flags: 'a' });
+    // Owner only: the log names agents, folders and commands. The mode options apply
+    // to new files, so files left by an older version are tightened here.
+    fs.mkdirSync(opts.dir, { recursive: true, mode: 0o700 });
+    for (const file of [this.filePath, this.filePath + '.1']) {
+      try { fs.chmodSync(file, 0o600); } catch { /* not there yet */ }
+    }
+    this.stream = fs.createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
   }
 
   private rotate(): void {
@@ -65,7 +70,7 @@ class FileLogger {
     const backup = this.filePath + '.1';
     try { fs.unlinkSync(backup); } catch { /* ok */ }
     fs.renameSync(this.filePath, backup);
-    this.stream = fs.createWriteStream(this.filePath, { flags: 'a' });
+    this.stream = fs.createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
   }
 
   info(event: string, fields?: Record<string, unknown>): void {
