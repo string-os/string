@@ -99,10 +99,21 @@ await section('log — files from an older version are tightened, rotation keeps
       const taken = path.join(dir, 'taken');
       fs.mkdirSync(path.join(taken, 'stringd.log'), { recursive: true });   // cannot be opened as a file
       createLogger({ enabled: true, dir: taken, stdout: false }).info('one');
+      assert(lines.length === 1 && lines[0].includes('logging is off'), 'a log that cannot be opened is reported once');
+
+      const full = path.join(dir, 'full');
+      const rotating = createLogger({ enabled: true, dir: full, maxSize: 1, stdout: false });
+      rotating.info('one');
+      const target = path.join(full, 'stringd.log');
+      await until(() => fs.readFileSync(target, 'utf-8').includes('one'));
+      fs.mkdirSync(`${target}.1`);                                         // the backup cannot be written
+      rotating.info('two');
+      rotating.info('three');
+      assert(lines.length === 2 && lines[1].includes('logging is off'), 'a failed rotation turns the log off, reported once');
+      assert(!fs.readFileSync(target, 'utf-8').includes('three'), 'and nothing more is written');
     } finally {
       console.error = print;
     }
-    assert(lines.some((line) => line.includes('logging is off')), 'a log that cannot be opened is reported and the daemon goes on');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

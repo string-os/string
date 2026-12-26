@@ -39,7 +39,8 @@ function formatLine(level: LogLevel, event: string, fields?: Record<string, unkn
 }
 
 class FileLogger {
-  private stream: fs.WriteStream;
+  /** Null once the log cannot be written any more; the daemon goes on without it. */
+  private stream: fs.WriteStream | null = null;
   private filePath: string;
   private maxSize: number;
   private toStdout: boolean;
@@ -49,17 +50,10 @@ class FileLogger {
     this.maxSize = opts.maxSize ?? 10 * 1024 * 1024;
     this.toStdout = opts.stdout ?? true;
 
-    // Owner only. The mode applies to new files, so a file left by an older version is
-    // tightened here. If that fails, this throws and nothing is logged.
-    fs.mkdirSync(opts.dir, { recursive: true, mode: 0o700 });
-    const fd = fs.openSync(this.filePath, 'a', 0o600);
-    try {
-      fs.fchmodSync(fd, 0o600);
-    } catch (e) {
-      fs.closeSync(fd);
-      throw e;
-    }
-    this.stream = fs.createWriteStream(this.filePath, { fd });
+    this.guard(() => {
+      fs.mkdirSync(opts.dir, { recursive: true, mode: 0o700 });
+      this.stream = this.open();
+    });
     const backup = this.filePath + '.1';
     try {
       fs.chmodSync(backup, 0o600);
@@ -67,6 +61,29 @@ class FileLogger {
       const { code } = e as NodeJS.ErrnoException;
       if (code !== 'ENOENT') console.error(`[log] ${backup} may be readable by other users: cannot change its mode (${code})`);
     }
+  }
+
+  /** Open the log for its owner only, also a file that an older version left readable. */
+  private open(): fs.WriteStream {
+    const fd = fs.openSync(this.filePath, 'a', 0o600);
+    try {
+      fs.fchmodSync(fd, 0o600);
+    } catch (e) {
+      fs.closeSync(fd);
+      throw e;
+    }
+    // A full disk, for example, must not end the daemon.
+    return fs.createWriteStream(this.filePath, { fd }).on('error', (e) => this.off(e));
+  }
+
+  private off(e: unknown): void {
+    if (this.stream) this.stream.destroy();
+    this.stream = null;
+    console.error(`[log] logging is off: cannot write an owner-only ${this.filePath} (${(e as NodeJS.ErrnoException).code})`);
+  }
+
+  private guard(step: () => void): void {
+    try { step(); } catch (e) { this.off(e); }
   }
 
   private rotate(): void {
@@ -77,11 +94,13 @@ class FileLogger {
       return; // file doesn't exist yet
     }
 
-    this.stream.end();
-    const backup = this.filePath + '.1';
-    try { fs.unlinkSync(backup); } catch { /* ok */ }
-    fs.renameSync(this.filePath, backup);
-    this.stream = fs.createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
+    this.guard(() => {
+      this.stream?.end();
+      const backup = this.filePath + '.1';
+      try { fs.unlinkSync(backup); } catch { /* ok */ }
+      fs.renameSync(this.filePath, backup);
+      this.stream = this.open();
+    });
   }
 
   info(event: string, fields?: Record<string, unknown>): void {
@@ -93,7 +112,8 @@ class FileLogger {
   }
 
   private write(level: LogLevel, event: string, fields?: Record<string, unknown>): void {
-    this.rotate();
+    if (this.stream) this.rotate();
+    if (!this.stream) return;
     const line = formatLine(level, event, fields);
     this.stream.write(line + '\n');
     if (this.toStdout) {
@@ -102,7 +122,7 @@ class FileLogger {
   }
 
   close(): void {
-    this.stream.end();
+    this.stream?.end();
   }
 }
 
@@ -117,10 +137,5 @@ export type Logger = typeof noopLogger;
 
 export function createLogger(opts: LoggerOptions): Logger {
   if (!opts.enabled) return noopLogger;
-  try {
-    return new FileLogger(opts);
-  } catch (e) {
-    console.error(`[log] logging is off: cannot open an owner-only log in ${opts.dir} (${(e as NodeJS.ErrnoException).code})`);
-    return noopLogger;
-  }
+  return new FileLogger(opts);
 }
