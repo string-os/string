@@ -1545,7 +1545,8 @@ function createServer(): http.Server {
   return http.createServer(async (req, res) => {
     const refused = refuseRequest(req);
     if (refused) {
-      log.error('request.refused', { reason: refused });
+      // Enough to find a real client that is refused. Not the path: it can hold a webhook token.
+      log.error('request.refused', { reason: refused, method: req.method ?? '', origin: req.headers.origin ?? '', host: req.headers.host ?? '' });
       sendJson(res, 403, { error: `refused: ${refused}` });
       return;
     }

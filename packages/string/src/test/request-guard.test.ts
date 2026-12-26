@@ -91,7 +91,11 @@ await section('request guard — web pages are refused, local clients are not', 
       assert((await call(env.port, 'GET', '/agents', { Host: host })).status === 200, `Host ${host} is accepted`);
     }
     assert((await call(env.port, 'GET', '/health', { 'Sec-Fetch-Site': 'none' })).status === 200,
-      'an address the user typed into the browser is answered');
+      'an address the user typed into the browser is answered on /health');
+    assert((await call(env.port, 'GET', '/agents/a/webhook', { 'Sec-Fetch-Site': 'none' })).status === 403,
+      'a typed address that redirects to a route with an effect is refused');
+    const link = await call(env.port, 'GET', '/fs/a?cap=wrong', { 'Sec-Fetch-Site': 'none' });
+    assert(!link.body.includes('from browsers'), 'a presigned /fs link opened in the browser reaches its own token check');
     const viaFetch = await fetch(`http://127.0.0.1:${env.port}/exec`, { method: 'POST', headers: asAgent, body: exec });
     await viaFetch.text();
     assert(viaFetch.status === 200 && fs.existsSync(marker), "Node's fetch, as local clients use it, still runs a command");

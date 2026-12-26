@@ -49,22 +49,22 @@ String OS is a **single-agent, single-machine agent runtime** in v0.1. The secti
 - `stringd` binds to `127.0.0.1` only. It is **not** designed to be exposed on a network, behind a reverse proxy, or inside a shared container.
 - `X-Agent-Id` is an **identity header, not authentication**. It selects which agent record to operate under. Any process on the loopback interface can set any header — the assumption is that same-host processes run as the same OS user and therefore trust each other.
 - `/shutdown` and `/health` have no auth by design. A hostile local process can kill the daemon; this is equivalent to the same process sending `SIGTERM`, which it could already do.
-- **Web pages are not trusted.** A page in the user's browser can reach `127.0.0.1` too, and it is not a process of the user. `stringd` refuses every request that carries an `Origin` header or a `Sec-Fetch-Site` header other than `none`, and every request whose `Host` is not a loopback name (DNS rebinding). Webhook URLs are exempt from the `Host` check only, because they hold a secret. No CORS headers are sent. Versions up to 0.1.15 do not have these checks.
-- Request bodies are capped at 10 MiB to prevent trivial OOM. See `packages/string/src/daemon.ts`.
+- **Web pages are not trusted.** A page in the user's browser can reach `127.0.0.1` too, and it is not a process of the user. `stringd` refuses every request that carries an `Origin` header or a `Sec-Fetch-Site` header (an address typed into the browser still opens `/health` and presigned `/fs` links), and every request whose `Host` is not a loopback name (DNS rebinding). Webhook URLs are exempt from the `Host` check only, because they hold a secret. No CORS headers are sent. Versions up to 0.1.15 do not have these checks.
+- Request bodies are capped at 10 MiB (32 MiB for `/fs`) to prevent trivial OOM. See `packages/string/src/daemon.ts`.
 
 **Not in scope for v0.1:** multi-tenant daemons, remote access, per-request signing, rate limiting beyond the per-topic queue cap of 16.
 
 ### On-disk secret storage
 
-- `env-store` writes `config.json` (environment variables, including API keys) to the daemon's `STRING_DATA_DIR` with mode `0o600` inside a `0o700` directory. On multi-user systems, other local OS users cannot read the file. On single-user systems this is defense in depth.
-- `agents.json` (agent registry) uses the same permissions.
-- Secrets are stored **in plaintext**. There is no OS-keychain integration in v0.1. If the daemon's data directory is on a shared filesystem, an attacker with root or filesystem-level access can read the keys. Mount the data directory on a user-scoped path.
+- `env-store` writes environment variables, including API keys, to `apps/<app>/env.json` in the agent's home with mode `0o600` inside a `0o700` directory. On multi-user systems, other local OS users cannot read the file. On single-user systems this is defense in depth.
+- `agents.json` (agent registry, in `STRING_DATA_DIR`) uses the same permissions.
+- Secrets are stored **in plaintext**. There is no OS-keychain integration in v0.1. If an agent's home is on a shared filesystem, an attacker with root or filesystem-level access can read the keys. Keep agent homes on a user-scoped path.
 
 **Not in scope for v0.1:** OS keychain integration, secret encryption at rest, key rotation.
 
 ### Package installation
 
-- `/install` sanitizes package names (from frontmatter or filename) against `[a-zA-Z0-9_-]+` before joining into `~/.string/packages/<name>/`. Path traversal via `../` is blocked.
+- `/install` sanitizes package names (from frontmatter or filename) against `[a-zA-Z0-9_-]+` before joining into `packages/<name>/` in the agent's home. Path traversal via `../` is blocked.
 - The SFMD compiler rejects `/include` directives whose resolved path escapes the source directory.
 - Package *content* is not validated, signed, or sandboxed. Installing a package is equivalent to running its actions. **Install only from sources you trust.**
 

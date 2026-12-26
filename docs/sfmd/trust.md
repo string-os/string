@@ -35,6 +35,8 @@ No signing. No capability system. No provenance metadata. No audit log. These ar
 
 ## Default action allowlist
 
+> **Not in String yet.** This section and the next describe the target model. Today String runs every action that a local document declares, and `/exec` and `bash:` topics are on for every agent. See [SECURITY.md](https://github.com/string-os/string/blob/main/SECURITY.md).
+
 A conforming v0.1 runtime SHOULD enable the following actions by default:
 
 | Action | What it does | Why it's safe-by-default |
@@ -56,7 +58,7 @@ The following capabilities MUST NOT be reachable without explicit runtime config
 - **Network methods beyond `fetch`.** POST, PUT, DELETE, and any action that performs mutating HTTP requests are opt-in.
 - **Filesystem access outside the session artifact directory.** Any action that writes to paths outside the session sandbox must be gated.
 
-The reference String runtime enables all of these via explicit environment variables or config. Read the [String runtime reference docs](https://github.com/string-os/string/tree/main/docs/runtime) for the current set.
+String has no setting for these yet. Read the [String runtime reference docs](https://github.com/string-os/string/tree/main/docs/runtime) for the current set.
 
 ---
 
@@ -75,6 +77,8 @@ This is a deliberate minimum for the initial release. Adding signing, attestatio
 ## Threat model (what v0.1 does and does not defend against)
 
 ### Defended by default
+
+> Target model, like the allowlist above. String does not enforce these three points yet: a local document you open can run shell commands when its actions are called.
 
 - **Accidental destructive actions.** The default allowlist does not include shell, exec, or arbitrary filesystem writes. Opening a malicious SFMD file on a default-configured runtime cannot, for example, delete your home directory — the required action is not enabled.
 - **Outbound network mutations.** The `fetch` action is GET-only. A malicious file cannot POST to an external server without the user first enabling a mutating network capability.
