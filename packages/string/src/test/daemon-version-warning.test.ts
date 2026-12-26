@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ const cli = fileURLToPath(new URL('../cli.ts', import.meta.url));
 const nodeArgs = ['--import', 'tsx', cli];
 const run = promisify(execFile);
 
-await section('older daemon — advisory only, once per CLI or MCP version mismatch', async () => {
+await section('older daemon — advisory only, at most once a day per CLI or MCP version mismatch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'string-version-warning-'));
   const older = '0.1.9';
   let health = JSON.stringify({ ok: true, version: older });
@@ -60,6 +60,7 @@ await section('older daemon — advisory only, once per CLI or MCP version misma
       'concurrent one-shot invocations emit one warning in total');
     assert(warnings[0]?.includes(`daemon ${older}`) && warnings[0].includes(STRING_VERSION)
       && warnings[0].includes('string --daemon stop'), 'warning names both versions and the stop command');
+    assert(warnings[0]?.includes('every agent using it'), 'warning states the effect of stopping a shared daemon');
     assert(invokes.every(result => JSON.parse(result.stdout).content === 'stub answer'),
       'one-shot JSON output is unchanged');
 
@@ -85,6 +86,18 @@ await section('older daemon — advisory only, once per CLI or MCP version misma
     const reused = await runCli('--daemon', 'start');
     assert(reused.stderr === '' && reused.stdout.includes('already running'),
       'later CLI calls reuse the daemon without another warning');
+
+    const marker = join(root, 'daemon-version-warnings', `cli-${address.port}-${STRING_VERSION}-${older}`);
+    const twentyThreeHoursAgo = new Date(Date.now() - 23 * 60 * 60 * 1000);
+    utimesSync(marker, twentyThreeHoursAgo, twentyThreeHoursAgo);
+    assert((await runCli('--json', 'main', '/info')).stderr === '', 'a warning less than 24 hours old stays quiet');
+
+    const twentyFiveHoursAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    utimesSync(marker, twentyFiveHoursAgo, twentyFiveHoursAgo);
+    const resumed = await Promise.all([runCli('--json', 'main', '/info'), runCli('--json', 'main', '/info')]);
+    assert(resumed.filter(result => result.stderr.includes('string --daemon stop')).length === 1,
+      'concurrent CLI calls renew an expired warning only once');
+    assert((await runCli('--json', 'main', '/info')).stderr === '', 'the renewed warning is suppressed again');
 
     const [major, minor, patch] = STRING_VERSION.split('.').map(Number);
     const quietVersions = [undefined, 1, `legacy\n${older}`, STRING_VERSION, `${major}.${minor}.${patch + 1000}`];
