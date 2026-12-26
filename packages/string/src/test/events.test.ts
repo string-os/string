@@ -2,72 +2,18 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { spawn, spawnSync } from 'child_process';
+import { spawn } from 'child_process';
 import { Browser } from '../index.js';
 import { EventStore } from '../events.js';
 import * as client from '@string-os/client';
 import { assert, section } from './runner.js';
-import { startDaemon, assertIsolatedEnv, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.resolve(__dirname, '../cli.ts');
+import { cli, runCli, sandbox, startDaemon } from './daemon-harness.js';
 
 // Spawning `npx tsx CLI --mcp` cold-starts a whole tsx/Node process; under CI
 // load that can take well over 5s before the MCP `initialize`/`tools/list`
 // responses appear. Give those subprocess-handshake waits generous headroom so
 // the suite doesn't flake on slow runners (the assertions still gate correctness).
 const MCP_INIT_TIMEOUT_MS = 20_000;
-
-interface Env {
-  root: string;
-  dataDir: string;
-  configFile: string;
-  port: number;
-  base: NodeJS.ProcessEnv;
-}
-
-function makeEnv(): Env {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-events-'));
-  const dataDir = path.join(root, 'daemon');
-  const configFile = path.join(root, 'config.json');
-  // Placeholder only — startDaemon() allocates and installs a real OS-assigned free port (every
-  // makeEnv() here is immediately followed by startDaemon(), and nothing contacts a daemon before
-  // it). A fixed/random port in a shared range is exactly the #91 collision this avoids.
-  // Never 0: an invalid STRING_PORT resolves to the live default 3923.
-  const port = HARNESS_PLACEHOLDER_PORT;
-  // Hermetic env: the host session may export STRING_* vars (e.g. a String
-  // plugin sets STRING_AGENT_ID), which would redirect CLI agent resolution
-  // away from the agents these tests create. Strip them all, then set ours.
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) {
-    if (key.startsWith('STRING_')) delete inherited[key];
-  }
-  const base: NodeJS.ProcessEnv = {
-    ...inherited,
-    HOME: root,
-    STRING_DATA_DIR: dataDir,
-    STRING_CONFIG: configFile,
-    STRING_PORT: String(port),
-    STRING_LOG: '0',
-  };
-  return { root, dataDir, configFile, port, base };
-}
-
-function runCli(
-  env: Env,
-  args: string[],
-  extraEnv: NodeJS.ProcessEnv = {},
-): { code: number; stdout: string; stderr: string } {
-  const childEnv = { ...env.base, ...extraEnv };
-  assertIsolatedEnv(childEnv); // never let a CLI child resolve the live daemon / real ~/.string
-  const r = spawnSync('npx', ['tsx', CLI, ...args], {
-    env: childEnv,
-    encoding: 'utf-8',
-    timeout: 30_000,
-  });
-  return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
-}
 
 function stopSpawned(child: ReturnType<typeof spawn> | null): void {
   if (!child?.pid) return;
@@ -430,7 +376,7 @@ await section('events — Browser commands list/read/ack', async () => {
 });
 
 await section('events — local webhook appends text to current agent inbox', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home = path.join(env.root, 'agent-home');
   let channel: ReturnType<typeof spawn> | null = null;
@@ -476,9 +422,9 @@ await section('events — local webhook appends text to current agent inbox', as
     watcher.close();
     assert(watched?.agentId === 'hooked', 'SDK watcher receives agent event');
 
-    assertIsolatedEnv(env.base); // the --mcp child is a CLI child too: never the live daemon
-    channel = spawn('npx', ['tsx', CLI, '--mcp', '--agent', 'hooked'], {
-      env: env.base,
+    const { command, args, ...options } = cli(env, ['--mcp', '--agent', 'hooked']);
+    channel = spawn(command, args, {
+      ...options,
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -545,7 +491,7 @@ await section('events — local webhook appends text to current agent inbox', as
 });
 
 await section('events — stream backfills pending events that arrived while disconnected', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home = path.join(env.root, 'agent-home-backfill');
   let watcher: ReturnType<typeof client.watchAgentEvents> | null = null;
@@ -588,7 +534,7 @@ await section('events — a fresh consumer past grace is not re-flooded (server-
   // NEW process with an empty client-side dedup cache, and the old backfill
   // re-drained the entire pending history. With grace=0 every delivered event is
   // immediately past-grace, so a second fresh consumer must receive nothing.
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env, { STRING_EVENT_REDELIVER_GRACE_MS: '0' });
   const home = path.join(env.root, 'agent-home-grace');
   try {
@@ -624,7 +570,7 @@ await section('events — a fresh consumer past grace is not re-flooded (server-
 });
 
 await section('events — daemon periodically sweeps acked events (retention)', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   // retention 0 days → an acked event is due immediately; sweep every 300ms.
   const daemon = await startDaemon(env, { STRING_EVENT_RETENTION_DAYS: '0', STRING_EVENT_SWEEP_INTERVAL_MS: '300' });
   const home = path.join(env.root, 'agent-home-retention');
@@ -650,7 +596,7 @@ await section('events — daemon periodically sweeps acked events (retention)', 
 });
 
 await section('events — MCP channel backfills pending webhook on startup', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home = path.join(env.root, 'agent-home-channel-backfill');
   let channel: ReturnType<typeof spawn> | null = null;
@@ -665,8 +611,9 @@ await section('events — MCP channel backfills pending webhook on startup', asy
     const posted = await postText(webhookUrl!, 'offline channel wake');
     assert(posted.status === 202, 'webhook accepted while channel offline');
 
-    channel = spawn('npx', ['tsx', CLI, '--mcp', '--agent', 'channel-late'], {
-      env: env.base,
+    const { command, args, ...options } = cli(env, ['--mcp', '--agent', 'channel-late']);
+    channel = spawn(command, args, {
+      ...options,
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -766,7 +713,7 @@ await section('events — watchAgentEvents self-reconnects after the stream drop
 // string-os/string#47 and the comment atop event-stream-reaper.ts.
 
 await section('events — POST /events/{id}/ack + client.ackEvent close the lifecycle', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home = path.join(env.root, 'agent-home-ack');
   const otherHome = path.join(env.root, 'agent-home-ack-other');
@@ -823,7 +770,7 @@ await section('events — POST /events/{id}/ack + client.ackEvent close the life
 });
 
 await section('events — GET /events/count + client.eventCount visibility surface', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home = path.join(env.root, 'agent-home-count');
   try {
@@ -865,7 +812,7 @@ await section('events — GET /events/count + client.eventCount visibility surfa
 });
 
 await section('events — watchAgentEvents autoAck retires handled events; failure preserves at-least-once', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home = path.join(env.root, 'agent-home-autoack');
   let watcher: ReturnType<typeof client.watchAgentEvents> | null = null;
@@ -1002,7 +949,7 @@ await section('events — a re-shown unacked event carries a REPLAY banner (mark
   // Leo's mandatory verification gate: prove the banner attaches when an unacked
   // event is re-emitted to a fresh consumer — the exact incident shape (a resolved
   // alarm / a retracted instruction re-arriving as if new after resume/compact).
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env); // default grace → a delivered event stays redeliverable
   const home = path.join(env.root, 'agent-home-replay');
   try {

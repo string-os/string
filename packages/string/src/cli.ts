@@ -88,11 +88,9 @@ async function ensureDaemon(port: number, entryPoint: 'cli' | 'mcp' = 'cli'): Pr
 async function autoStartDaemon(port: number): Promise<void> {
   const cliPath = fileURLToPath(import.meta.url);
   const isTsSource = cliPath.endsWith('.ts');
-  const execBin = isTsSource ? 'npx' : process.execPath;
-  const execArgs = isTsSource
-    ? ['tsx', cliPath, '--daemon', 'foreground', String(port)]
-    : [cliPath, '--daemon', 'foreground', String(port)];
-  const child = spawn(execBin, execArgs, {
+  // From source, reuse this process's TypeScript loader: npx would look for it in the working directory.
+  const execArgs = [...(isTsSource ? process.execArgv : []), cliPath, '--daemon', 'foreground', String(port)];
+  const child = spawn(process.execPath, execArgs, {
     detached: true,
     stdio: 'ignore',
   });

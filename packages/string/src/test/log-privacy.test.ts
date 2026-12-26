@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { assert, section } from './runner.js';
-import { call, startDaemon, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
+import { call, sandbox, startDaemon } from './daemon-harness.js';
 import { createLogger } from '../logger.js';
 
 const mode = (file: string) => (fs.statSync(file).mode & 0o777).toString(8);
@@ -13,20 +13,8 @@ async function until(ready: () => boolean): Promise<void> {
 }
 
 await section('log — webhook tokens stay out of it', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-log-'));
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) if (key.startsWith('STRING_')) delete inherited[key];
-  const env = {
-    port: HARNESS_PLACEHOLDER_PORT,
-    base: {
-      ...inherited,
-      HOME: root,
-      STRING_DATA_DIR: path.join(root, 'daemon'),
-      STRING_CONFIG: path.join(root, 'config.json'),
-      STRING_NO_AGENT_RECOVERY: '1',
-      STRING_LOG: '1',
-    } as NodeJS.ProcessEnv,
-  };
+  const env = sandbox({ STRING_LOG: '1' });
+  const { root } = env;
   const daemon = await startDaemon(env);
   try {
     const home = path.join(root, 'home');

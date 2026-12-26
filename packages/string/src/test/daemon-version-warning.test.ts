@@ -1,24 +1,18 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, utimesSync } from 'node:fs';
+import { rmSync, utimesSync } from 'node:fs';
 import http from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { STRING_VERSION } from '../version.js';
-import { assertIsolatedEnv } from './daemon-harness.js';
+import { cli, sandbox } from './daemon-harness.js';
 import { assert, section } from './runner.js';
 
-const cli = fileURLToPath(new URL('../cli.ts', import.meta.url));
-const nodeArgs = ['--import', 'tsx', cli];
 const run = promisify(execFile);
-// Other test files block this process with spawnSync: 8 s on an idle machine, over 15 s on a busy one.
-const SLOW_MS = 90_000;
 
 await section('older daemon — advisory only, at most once a day per CLI or MCP version mismatch', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'string-version-warning-'));
+  const env = sandbox();
   const older = '0.1.9';
   let health = JSON.stringify({ ok: true, version: older });
   const unexpected: string[] = [];
@@ -50,9 +44,11 @@ await section('older daemon — advisory only, at most once a day per CLI or MCP
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Expected a loopback test port.');
-    const env = { STRING_ROOT: root, STRING_PORT: String(address.port) };
-    assertIsolatedEnv(env);
-    const runCli = (...args: string[]) => run(process.execPath, [...nodeArgs, ...args], { env, timeout: SLOW_MS });
+    env.base.STRING_PORT = String(address.port);
+    const runCli = (...argv: string[]) => {
+      const { command, args, ...options } = cli(env, argv);
+      return run(command, args, { ...options, timeout: 15_000 });
+    };
     const invokes = await Promise.all([
       runCli('--json', 'main', '/info'),
       runCli('--json', 'main', '/info'),
@@ -66,16 +62,14 @@ await section('older daemon — advisory only, at most once a day per CLI or MCP
     assert(invokes.every(result => JSON.parse(result.stdout).content === 'stub answer'),
       'one-shot JSON output is unchanged');
 
-    const transport = new StdioClientTransport({
-      command: process.execPath, args: [...nodeArgs, '--mcp'], env, stderr: 'pipe',
-    });
+    const transport = new StdioClientTransport({ ...cli(env, ['--mcp']), stderr: 'pipe' });
     let mcpStderr = '';
     transport.stderr!.on('data', chunk => { mcpStderr += String(chunk); });
     const mcp = new Client({ name: 'string-test', version: '1.0.0' });
     const mcpErrors: Error[] = [];
     mcp.onerror = error => mcpErrors.push(error);
     try {
-      await mcp.connect(transport, { timeout: SLOW_MS });
+      await mcp.connect(transport, { timeout: 15_000 });
       const result = await mcp.callTool({ name: 'string', arguments: { topic: 'main', cmd: '/info' } });
       assert(JSON.stringify(result).includes('stub answer') && mcpErrors.length === 0,
         'stdio MCP initializes and calls a tool with clean protocol output');
@@ -89,7 +83,7 @@ await section('older daemon — advisory only, at most once a day per CLI or MCP
     assert(reused.stderr === '' && reused.stdout.includes('already running'),
       'later CLI calls reuse the daemon without another warning');
 
-    const marker = join(root, 'daemon-version-warnings', `cli-${address.port}-${STRING_VERSION}-${older}`);
+    const marker = join(env.base.STRING_ROOT!, 'daemon-version-warnings', `cli-${address.port}-${STRING_VERSION}-${older}`);
     const twentyThreeHoursAgo = new Date(Date.now() - 23 * 60 * 60 * 1000);
     utimesSync(marker, twentyThreeHoursAgo, twentyThreeHoursAgo);
     assert((await runCli('--json', 'main', '/info')).stderr === '', 'a warning less than 24 hours old stays quiet');
@@ -119,6 +113,6 @@ await section('older daemon — advisory only, at most once a day per CLI or MCP
       server.close(() => resolve());
       server.closeAllConnections();
     });
-    rmSync(root, { recursive: true, force: true });
+    rmSync(env.root, { recursive: true, force: true });
   }
 });

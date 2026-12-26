@@ -15,30 +15,9 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { spawnSync } from 'child_process';
 import * as client from '@string-os/client';
 import { assert, section } from './runner.js';
-import { startDaemon, assertIsolatedEnv, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.resolve(__dirname, '../cli.ts');
-
-/** Env with only STRING_ROOT + STRING_PORT set — deliberately NOT STRING_DATA_DIR
- *  or STRING_CONFIG, to prove STRING_ROOT alone is sufficient for isolation. */
-function rootEnv(root: string, port: number): NodeJS.ProcessEnv {
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) {
-    if (key.startsWith('STRING_')) delete inherited[key];
-  }
-  return { ...inherited, STRING_ROOT: root, STRING_PORT: String(port), STRING_LOG: '0' };
-}
-
-function runCli(env: NodeJS.ProcessEnv, args: string[]): { code: number; stdout: string; stderr: string } {
-  assertIsolatedEnv(env); // never let a CLI child resolve the live daemon / real ~/.string
-  const r = spawnSync('npx', ['tsx', CLI, ...args], { env, encoding: 'utf-8', timeout: 30_000 });
-  return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
-}
+import { cli, freePort, runCli, sandbox, startDaemon } from './daemon-harness.js';
 
 function postText(port: number, token: string, text: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -52,13 +31,14 @@ function postText(port: number, token: string, text: string): Promise<number> {
 }
 
 await section('STRING_ROOT — one switch isolates config + registry + homes from ~/.string', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-root-'));
-  // startDaemon() installs an OS-assigned free port (see #91); rootEnv's placeholder is overwritten.
-  const env = rootEnv(root, HARNESS_PLACEHOLDER_PORT);
-  const denv = { port: 0, base: env };
-  // Recovery stays on, so that this also proves it looks under STRING_ROOT only.
-  const daemon = await startDaemon(denv, { STRING_NO_AGENT_RECOVERY: '0' });
-  const port = denv.port;
+  // Neither STRING_DATA_DIR nor STRING_CONFIG: STRING_ROOT alone must be enough.
+  const env = sandbox({ STRING_DATA_DIR: undefined, STRING_CONFIG: undefined });
+  const root = env.base.STRING_ROOT = path.join(env.root, 'custom');
+  const outside = path.join(env.root, '.string', 'agents', 'outsider');
+  fs.mkdirSync(outside, { recursive: true });
+  // Recovery is on, to prove that it looks under STRING_ROOT only.
+  const daemon = await startDaemon(env, { STRING_NO_AGENT_RECOVERY: '0' });
+  const { port } = env;
   try {
     assert(await client.ping(port), 'daemon up under STRING_ROOT');
 
@@ -83,8 +63,7 @@ await section('STRING_ROOT — one switch isolates config + registry + homes fro
     // 3. The daemon did NOT scavenge the real ~/.string/agents tree (blast-radius
     //    containment — recovery is enabled here, yet no real crew agent appears).
     const listed = await client.listAgents(port);
-    assert(!listed.some(a => a.id === 'leo' || a.id === 'nova' || a.id === 'atlas'),
-      'no real crew agent scavenged from ~/.string under STRING_ROOT');
+    assert(!listed.some(a => a.id === 'outsider'), 'no agent adopted from HOME/.string under STRING_ROOT');
 
     // 4. A webhook event lands under the isolated home, nowhere global.
     //    The token is minted lazily by `webhook show`, then persisted to the
@@ -98,36 +77,54 @@ await section('STRING_ROOT — one switch isolates config + registry + homes fro
     const eventsDir = path.join(root, 'agents', 'rooted', 'events');
     assert(fs.existsSync(eventsDir) && fs.readdirSync(eventsDir).some(f => f.endsWith('.json')),
       'event persisted under the isolated agent home');
+    assert(fs.readdirSync(path.join(env.root, '.string'), { recursive: true }).length === 2, 'nothing written to HOME/.string');
   } finally {
     daemon.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(env.root, { recursive: true, force: true });
   }
 });
 
-await section('test harness — refuses an environment that can reach the real ~/.string', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'string-harness-'));
-  const real = os.homedir();
-  const link = path.join(dir, 'link');
-  fs.symlinkSync(real, link);
-  const refused = (env: NodeJS.ProcessEnv): boolean => {
+await section('test harness — a test process cannot reach the real ~/.string', async () => {
+  const env = sandbox();
+  const refused = (extra: NodeJS.ProcessEnv, from = env): boolean => {
     try {
-      assertIsolatedEnv({ STRING_PORT: String(HARNESS_PLACEHOLDER_PORT), ...env });
+      cli(from, [], extra);
       return false;
     } catch {
       return true;
     }
   };
-  const data = path.join(dir, 'daemon');
+  const account = os.userInfo().homedir;
+  const link = path.join(env.root, 'link');
+  fs.symlinkSync(account, link);
   try {
-    assert(refused({ HOME: real, STRING_DATA_DIR: data }), 'STRING_DATA_DIR alone is not isolation');
-    assert(refused({ STRING_DATA_DIR: data }), 'nor is it without HOME');
-    assert(refused({ HOME: link, STRING_DATA_DIR: data }), 'a symlink to the real home is the real home');
-    for (const name of ['STRING_ROOT', 'STRING_DATA_DIR', 'STRING_CONFIG', 'STRING_HOME']) {
-      assert(refused({ HOME: dir, [name]: path.join(link, '.string', 'x') }), `${name} inside the real ~/.string is refused`);
+    const own = ['PATH', 'HOME'];
+    assert(Object.keys(cli(env, []).env).every(k => own.includes(k) || k.startsWith('STRING_')), 'only PATH comes from outside');
+    assert(!refused({}), 'a new sandbox is accepted');
+    assert(refused({}, { ...env, root: path.join(account, '.string', 'tmp') }), 'a sandbox inside the real ~/.string is refused');
+    for (const name of ['HOME', 'STRING_ROOT', 'STRING_DATA_DIR', 'STRING_CONFIG', 'STRING_HOME', 'STRING_PROJECT_DIR']) {
+      assert(refused({ [name]: account }) && refused({ [name]: link }), `${name} outside the sandbox is refused, also through a symlink`);
     }
-    assert(!refused({ HOME: dir, STRING_DATA_DIR: data }), 'a sandbox HOME is accepted');
-    assert(!refused({ HOME: real, STRING_ROOT: dir }), 'a sandbox STRING_ROOT is accepted');
+    assert(refused({ HOME: undefined }), 'a missing HOME is refused');
+    assert(refused({ STRING_PORT: '3923' }), 'a live port is refused');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+await section('test harness — a daemon that the CLI starts itself stays in the sandbox', async () => {
+  const env = sandbox();
+  const port = await freePort();
+  env.base.STRING_PORT = String(port);
+  fs.mkdirSync(path.join(env.root, '.string', 'agents', 'ghost'), { recursive: true });
+  try {
+    const add = runCli(env, ['agent', 'add', 'auto']);
+    assert(add.code === 0, `the CLI starts a daemon from the sandbox directory. stderr: ${add.stderr}`);
+    const agents = JSON.parse(fs.readFileSync(path.join(env.dataDir, 'agents.json'), 'utf-8')) as Array<{ id: string; home: string }>;
+    assert(agents.some(a => a.id === 'auto') && !agents.some(a => a.id === 'ghost'), 'it uses the sandbox registry and inherits the recovery setting');
+    assert(agents.every(a => a.home === path.join(env.root, '.string', 'agents', a.id)), 'and the sandbox agent homes');
+  } finally {
+    runCli(env, ['--daemon', 'stop']);
+    fs.rmSync(env.root, { recursive: true, force: true });
   }
 });

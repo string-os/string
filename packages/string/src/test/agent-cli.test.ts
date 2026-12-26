@@ -18,78 +18,24 @@
  */
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
-import { fileURLToPath } from 'url';
-import { spawnSync } from 'child_process';
 import * as client from '@string-os/client';
 import { STRING_VERSION } from '../version.js';
 import { assert, section } from './runner.js';
-import { startDaemon, assertIsolatedEnv, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
+import { runCli, sandbox, startDaemon, type Sandbox } from './daemon-harness.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.resolve(__dirname, '../cli.ts');
-
-interface Env {
-  dataDir: string;
-  configFile: string;
-  port: number;
-  base: NodeJS.ProcessEnv;
-}
-
-function makeEnv(): Env {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-agentcli-'));
-  const dataDir = path.join(root, 'daemon');
-  const configFile = path.join(root, 'config.json');
-  // Placeholder — startDaemon() installs a verified free port (never the live 3923; see #91).
-  // Never 0: an invalid STRING_PORT resolves to the live default 3923.
-  const port = HARNESS_PLACEHOLDER_PORT;
-  // Hermetic env: the host session may export STRING_* vars (e.g. a String
-  // plugin sets STRING_AGENT_ID), which would redirect CLI agent resolution
-  // away from the agents these tests create. Strip them all, then set ours.
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) {
-    if (key.startsWith('STRING_')) delete inherited[key];
-  }
-  const base: NodeJS.ProcessEnv = {
-    ...inherited,
-    HOME: root,
-    STRING_DATA_DIR: dataDir,
-    STRING_CONFIG: configFile,
-    STRING_PORT: String(port),
-    STRING_LOG: '0',
-  };
-  return { dataDir, configFile, port, base };
-}
-
-/** Run the CLI synchronously with the given args + isolated env. */
-function runCli(
-  env: Env,
-  args: string[],
-  extraEnv: NodeJS.ProcessEnv = {},
-): { code: number; stdout: string; stderr: string } {
-  const childEnv = { ...env.base, ...extraEnv };
-  assertIsolatedEnv(childEnv); // never let a CLI child resolve the live daemon / real ~/.string
-  const r = spawnSync('npx', ['tsx', CLI, ...args], {
-    env: childEnv,
-    encoding: 'utf-8',
-    timeout: 30_000,
-  });
-  return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
-}
-
-function readAgents(env: Env): Array<{ id: string; home: string; allowedPaths: string[] }> {
+function readAgents(env: Sandbox): Array<{ id: string; home: string; allowedPaths: string[] }> {
   const f = path.join(env.dataDir, 'agents.json');
   if (!fs.existsSync(f)) return [];
   return JSON.parse(fs.readFileSync(f, 'utf-8'));
 }
 
-function readConfig(env: Env): any {
+function readConfig(env: Sandbox): any {
   if (!fs.existsSync(env.configFile)) return {};
   return JSON.parse(fs.readFileSync(env.configFile, 'utf-8'));
 }
 
 await section('agent CLI — add/use/current + clobber fix (e2e)', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const leoHome = path.join(env.dataDir, 'leohome');
   try {
@@ -160,7 +106,8 @@ await section('agent CLI — add/use/current + clobber fix (e2e)', async () => {
     assert(readConfig(env).currentAgent === 'leo',
       'agent current is read-through — does not mutate config');
 
-    const localRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'string-agent-local-'));
+    const localRoot = path.join(env.root, 'project');
+    fs.mkdirSync(localRoot);
     const localConfig = path.join(localRoot, '.string', 'config.json');
     const localUse = runCli(env, ['agent', 'use', 'maya', '--local'], { STRING_PROJECT_DIR: localRoot });
     assert(localUse.code === 0, 'agent use --local exits 0');
@@ -204,7 +151,7 @@ await section('agent CLI — add/use/current + clobber fix (e2e)', async () => {
 });
 
 await section('CLI grammar — unknown flags do not fall through to topics', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const r = runCli(env, ['--deamon', 'status']);
   assert(r.code !== 0, 'unknown flag exits non-zero');
   assert(r.stderr.includes("unknown flag '--deamon'"), 'unknown flag error shown');
@@ -213,7 +160,7 @@ await section('CLI grammar — unknown flags do not fall through to topics', asy
 });
 
 await section('CLI grammar — management hubs cover agent/event/system', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const leoHome = path.join(env.dataDir, 'leo-hub-home');
   const leoHome2 = path.join(env.dataDir, 'leo-hub-home-2');
@@ -274,7 +221,7 @@ await section('CLI grammar — management hubs cover agent/event/system', async 
 });
 
 await section('CLI grammar — management help separates CLI and slash forms', async () => {
-  const env = makeEnv();
+  const env = sandbox();
 
   const agentCliHelp = runCli(env, ['agent', '--help']);
   assert(agentCliHelp.code === 0, 'agent --help exits 0');
@@ -305,14 +252,14 @@ await section('CLI grammar — management help separates CLI and slash forms', a
 });
 
 await section('CLI grammar — removed top-level webhook command is explicit', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const r = runCli(env, ['webhook', 'show']);
   assert(r.code !== 0, 'top-level webhook exits non-zero');
   assert(r.stderr.includes('string event webhook show'), 'top-level webhook suggests event hub command');
 });
 
 await section('daemon — ensureAgent home/allowedPaths contract (clobber fix)', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home = path.join(env.dataDir, 'kavehome');
   try {
@@ -356,7 +303,7 @@ await section('daemon — ensureAgent home/allowedPaths contract (clobber fix)',
 });
 
 await section('daemon — agent home changes apply without daemon restart', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   const home1 = path.join(env.dataDir, 'runtime-home-1');
   const home2 = path.join(env.dataDir, 'runtime-home-2');
@@ -390,7 +337,7 @@ await section('CLI — --version names the running build (no daemon needed)', as
   // boxes can be compared instead of argued about. Here we assert the stable
   // contract: version line + a build: line, and -v as an alias. Exits before the
   // daemon is touched.
-  const env = makeEnv();
+  const env = sandbox();
   try {
     const r = runCli(env, ['--version']);
     assert(r.code === 0, `--version exits 0 (stderr: ${r.stderr})`);

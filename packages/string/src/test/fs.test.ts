@@ -9,43 +9,15 @@
  */
 import fs from 'fs';
 import http from 'http';
-import os from 'os';
 import path from 'path';
 import * as client from '@string-os/client';
 import { CapabilityStore } from '../capability.js';
 import { assert, section } from './runner.js';
-import { startDaemon, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
+import { sandbox, startDaemon, type Sandbox } from './daemon-harness.js';
 const HOUR = 60 * 60 * 1000;
 
-interface Env {
-  root: string;
-  dataDir: string;
-  port: number;
-  base: NodeJS.ProcessEnv;
-}
-
-function makeEnv(): Env {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-fs-'));
-  const dataDir = path.join(root, 'daemon');
-  const port = HARNESS_PLACEHOLDER_PORT; // overwritten by startDaemon() with a verified free port (see #91); never 0 (would resolve to live 3923)
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) {
-    if (key.startsWith('STRING_')) delete inherited[key];
-  }
-  const base: NodeJS.ProcessEnv = {
-    ...inherited,
-    HOME: root,
-    STRING_DATA_DIR: dataDir,
-    STRING_CONFIG: path.join(root, 'config.json'),
-    STRING_PORT: String(port),
-    STRING_LOG: '0',
-    STRING_NO_AGENT_RECOVERY: '1',
-  };
-  return { root, dataDir, port, base };
-}
-
 /** Seed the daemon's capability store on disk before it starts. */
-function seedStore(env: Env): CapabilityStore {
+function seedStore(env: Sandbox): CapabilityStore {
   return new CapabilityStore({ persistPath: path.join(env.dataDir, 'capabilities.json') });
 }
 
@@ -73,7 +45,7 @@ function rawFs(
 }
 
 await section('fs — byte-exact round-trip: PUT / GET / STAT / DELETE', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const store = seedStore(env);
   const cap = store.mint({ agentId: 'ws', pathPrefix: 'inbox', verbs: ['PUT', 'GET', 'DELETE', 'STAT'], ttlMs: HOUR });
   const daemon = await startDaemon(env);
@@ -121,7 +93,7 @@ await section('fs — byte-exact round-trip: PUT / GET / STAT / DELETE', async (
 });
 
 await section('fs — authz matrix: 401/403/400 semantics', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const store = seedStore(env);
   const putOnly = store.mint({ agentId: 'ws', pathPrefix: 'inbox', verbs: ['PUT'], ttlMs: HOUR });
   const expired = store.mint({ agentId: 'ws', pathPrefix: 'inbox', verbs: ['GET'], ttlMs: 1 });
@@ -170,7 +142,7 @@ await section('fs — authz matrix: 401/403/400 semantics', async () => {
 });
 
 await section('fs — presigned single-use URL (?cap=) consumed exactly once', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const store = seedStore(env);
   const presigned = store.mint({
     agentId: 'ws', pathPrefix: 'outbox/report.pdf', verbs: ['GET'], ttlMs: HOUR, singleUse: true,
@@ -194,7 +166,7 @@ await section('fs — presigned single-use URL (?cap=) consumed exactly once', a
 });
 
 await section('fs — symlinks refused anywhere along the path', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const store = seedStore(env);
   const cap = store.mint({ agentId: 'ws', pathPrefix: '', verbs: ['PUT', 'GET'], ttlMs: HOUR });
   const daemon = await startDaemon(env);
@@ -225,7 +197,7 @@ await section('fs — symlinks refused anywhere along the path', async () => {
 });
 
 await section('fs — size cap and directory conflicts', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const store = seedStore(env);
   const cap = store.mint({ agentId: 'ws', pathPrefix: '', verbs: ['PUT', 'GET', 'DELETE'], ttlMs: HOUR });
   const daemon = await startDaemon(env);
@@ -258,7 +230,7 @@ await section('fs — size cap and directory conflicts', async () => {
 });
 
 await section('fs — agent delete revokes its capabilities; /describe advertises fs', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const store = seedStore(env);
   const cap = store.mint({ agentId: 'doomed', pathPrefix: '', verbs: ['PUT', 'GET'], ttlMs: HOUR });
   const daemon = await startDaemon(env);

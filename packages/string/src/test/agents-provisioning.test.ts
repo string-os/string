@@ -9,37 +9,11 @@
  */
 import fs from 'fs';
 import http from 'http';
-import os from 'os';
 import path from 'path';
 import * as client from '@string-os/client';
 import { assert, section } from './runner.js';
-import { startDaemon, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
+import { sandbox, startDaemon } from './daemon-harness.js';
 const HOUR = 60 * 60 * 1000;
-
-interface Env {
-  root: string;
-  port: number;
-  base: NodeJS.ProcessEnv;
-}
-
-function makeEnv(): Env {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-provision-'));
-  const port = HARNESS_PLACEHOLDER_PORT; // overwritten by startDaemon() with a verified free port (see #91); never 0 (would resolve to live 3923)
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) {
-    if (key.startsWith('STRING_')) delete inherited[key];
-  }
-  const base: NodeJS.ProcessEnv = {
-    ...inherited,
-    HOME: root,
-    STRING_DATA_DIR: path.join(root, 'daemon'),
-    STRING_CONFIG: path.join(root, 'config.json'),
-    STRING_PORT: String(port),
-    STRING_LOG: '0',
-    STRING_NO_AGENT_RECOVERY: '1',
-  };
-  return { root, port, base };
-}
 
 function postText(port: number, urlPath: string, text: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
@@ -76,7 +50,7 @@ function rawDelete(port: number, urlPath: string): Promise<{ status: number; bod
 }
 
 await section('provisioning — one-call pairing: agent + webhook + capability', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     const prov = await client.provisionAgent(env.port, {
@@ -113,7 +87,7 @@ await section('provisioning — one-call pairing: agent + webhook + capability',
 });
 
 await section('provisioning — bad capability spec cannot half-create an agent', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     let threw = '';
@@ -149,7 +123,7 @@ await section('provisioning — bad capability spec cannot half-create an agent'
 });
 
 await section('provisioning — disposable-agent lifecycle e2e (the TLDR recipe)', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     // 1. Provision: one call → workspace + webhook + scoped capability.

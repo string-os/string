@@ -3,26 +3,13 @@
  * browser can call 127.0.0.1. Local clients must keep working.
  */
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { assert, section } from './runner.js';
-import { call, startDaemon, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
+import { call, sandbox, startDaemon } from './daemon-harness.js';
 
 await section('request guard — web pages are refused, local clients are not', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-guard-'));
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) if (key.startsWith('STRING_')) delete inherited[key];
-  const env = {
-    port: HARNESS_PLACEHOLDER_PORT,
-    base: {
-      ...inherited,
-      HOME: root,
-      STRING_DATA_DIR: path.join(root, 'daemon'),
-      STRING_CONFIG: path.join(root, 'config.json'),
-      STRING_NO_AGENT_RECOVERY: '1',
-      STRING_LOG: '0',
-    } as NodeJS.ProcessEnv,
-  };
+  const env = sandbox();
+  const { root } = env;
   const daemon = await startDaemon(env);
   try {
     const json = { 'Content-Type': 'application/json' };

@@ -3,6 +3,7 @@
  * ESM live bindings allow assert() to update passed/failed counters.
  */
 
+import './isolate.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { Browser } from '../index.js';

@@ -1,7 +1,7 @@
 /**
- * Shared test harness for starting a String daemon.
+ * Shared test harness for starting a String daemon or CLI. Tests start them in no other way.
  *
- * Two problems this centralizes (previously copy-pasted, subtly, into several test files):
+ * Three problems this centralizes (previously copy-pasted, subtly, into several test files):
  *
  *  1. PORT COLLISION (#91). Each file picked a random port in a shared range, so across the suite's
  *     many daemon sections — and daemons leaked by a failed teardown — two sections could collide on
@@ -22,13 +22,18 @@
  *     killed or crashes mid-section, so strays accumulate across runs and squat ports. Every live
  *     daemon registers its killer in a process-exit/signal reaper, so an abnormal exit still reaps
  *     it; a clean stop() deregisters first so the reaper never double-kills.
+ *
+ *  3. REACHING THE REAL ~/.string. A child that inherits the tester's environment or working directory
+ *     finds real state in many ways: HOME, STRING_* settings, a project's .string directory. The
+ *     retention test deleted real events like that. So sandbox() builds the environment from nothing,
+ *     with every path in one new temporary directory, and a daemon the CLI starts itself inherits it.
  */
 import http from 'http';
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.resolve(__dirname, '../cli.ts');
@@ -39,13 +44,10 @@ const MAX_ATTEMPTS = 5;
 const START_TIMEOUT_MS = 30_000;
 
 /**
- * A valid, non-live placeholder port for a freshly-built test Env, before startDaemon() replaces it
- * with a verified free port. It must NOT be 0/unset: `resolveDaemonPort` treats an invalid STRING_PORT
- * as a hard error, and a CLI child in a no-daemon section would otherwise have no port. It must NOT
- * be a live shared port. This value is never bound — startDaemon overwrites it for any real daemon,
- * and no-daemon CLI grammar checks never dial it.
+ * A valid, non-live port for a new sandbox, before startDaemon() replaces it with a verified free
+ * port. Never 0 or unset: an invalid STRING_PORT is a hard error. This value is never bound.
  */
-export const HARNESS_PLACEHOLDER_PORT = 59999;
+const PLACEHOLDER_PORT = 59999;
 
 /** The live shared daemon ports on this box. A test must NEVER target them (2026-10-03 incident). */
 const LIVE_PORTS = new Set([3923, 3100, 3931]);
@@ -58,50 +60,74 @@ function realPath(p: string): string {
   return parent === full ? full : path.join(realPath(parent), path.basename(full));
 }
 
-/**
- * Throw unless `base` is safe to run a test daemon / CLI child against. This is the backstop for the
- * whole 3923-fallback class: `resolveDaemonPort` already turns an invalid STRING_PORT into a hard
- * error, and this additionally refuses the LIVE ports and any env that would resolve the real
- * ~/.string. Call it before spawning any daemon or CLI child.
- */
-export function assertIsolatedEnv(base: NodeJS.ProcessEnv): void {
-  const raw = base.STRING_PORT;
-  const n = Number(raw);
-  if (raw === undefined || raw.trim() === '' || !Number.isInteger(n) || n < 1 || n > 65535) {
-    throw new Error(
-      `test env not isolated: STRING_PORT=${JSON.stringify(raw)} is unset/invalid and would resolve ` +
-        `to the live default 3923. A test must set an explicit free port (use the harness).`,
-    );
-  }
-  if (LIVE_PORTS.has(n)) {
-    throw new Error(`test env not isolated: STRING_PORT=${n} is a LIVE shared daemon port; tests must never target it.`);
-  }
-  // State: the daemon/CLI must resolve a sandbox, never the real ~/.string.
-  const realHome = realPath(os.homedir());
-  const realString = realPath(path.join(realHome, '.string'));
-  for (const name of ['STRING_ROOT', 'STRING_DATA_DIR', 'STRING_CONFIG', 'STRING_HOME']) {
-    const value = base[name]?.trim();
-    if (!value) continue;
-    const rel = path.relative(realString, realPath(value));
-    if (rel === '' || (rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel))) {
-      throw new Error(`test env not isolated: ${name} resolves inside the real ${realString}.`);
-    }
-  }
-  // STRING_ROOT moves all state. STRING_DATA_DIR moves only the registry: the daemon still adopts
-  // every agent home in HOME/.string/agents and sweeps its events. So one of these two must move.
-  const home = base.HOME?.trim();
-  if (!base.STRING_ROOT?.trim() && (!home || realPath(home) === realHome)) {
-    throw new Error(
-      `test env not isolated: no STRING_ROOT set and HOME is the real home, so the daemon would use ` +
-        `the agents in the real ${realString}. STRING_DATA_DIR alone does not prevent that.`,
-    );
-  }
+export interface Sandbox {
+  /** The temporary directory that holds everything; also HOME and the working directory. */
+  root: string;
+  dataDir: string;
+  configFile: string;
+  port: number;
+  /** The complete environment of the child processes. */
+  base: NodeJS.ProcessEnv;
 }
 
-/** The slice of a test's Env that starting a daemon needs: a port slot and the child's spawn env. */
-export interface DaemonEnv {
-  port: number;
-  base: NodeJS.ProcessEnv;
+/** A new sandbox. Only PATH comes from outside. The test removes `root` when it is done. */
+export function sandbox(settings: NodeJS.ProcessEnv = {}): Sandbox {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'string-test-'));
+  const dataDir = path.join(root, 'daemon');
+  const configFile = path.join(root, 'config.json');
+  const base: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: root,
+    STRING_ROOT: path.join(root, '.string'),
+    STRING_DATA_DIR: dataDir,
+    STRING_CONFIG: configFile,
+    STRING_PORT: String(PLACEHOLDER_PORT),
+    STRING_LOG: '0',
+    STRING_NO_AGENT_RECOVERY: '1',
+    ...settings,
+  };
+  return { root, dataDir, configFile, port: PLACEHOLDER_PORT, base };
+}
+
+/**
+ * How to start the CLI in a sandbox. Last wall: throws if the sandbox itself lies in the ~/.string of
+ * the account (from the account entry, not from HOME), if a path setting leads out of the sandbox, or
+ * if the port is a live one.
+ */
+export function cli(env: Sandbox, args: string[], extraEnv: NodeJS.ProcessEnv = {}) {
+  const childEnv = { ...env.base, ...extraEnv };
+  const within = (dir: string, p: string): boolean => {
+    const rel = path.relative(realPath(dir), realPath(p));
+    return rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel);
+  };
+  const accountString = path.join(os.userInfo().homedir, '.string');
+  if (within(accountString, env.root)) throw new Error(`test sandbox ${env.root} lies in the real ${accountString}`);
+  for (const name of ['HOME', 'STRING_ROOT', 'STRING_DATA_DIR', 'STRING_CONFIG', 'STRING_HOME', 'STRING_PROJECT_DIR']) {
+    const value = childEnv[name];
+    if (name === 'HOME' ? !value || !within(env.root, value) : value && !within(env.root, value)) {
+      throw new Error(`test process not isolated: ${name}=${value} is outside the sandbox ${env.root}`);
+    }
+  }
+  if (LIVE_PORTS.has(Number(childEnv.STRING_PORT))) {
+    throw new Error(`test process not isolated: STRING_PORT=${childEnv.STRING_PORT} is a live shared daemon port`);
+  }
+  return {
+    command: process.execPath,
+    args: ['--import', import.meta.resolve('tsx'), CLI, ...args],
+    env: childEnv as Record<string, string>,
+    cwd: env.root,
+  };
+}
+
+/** Run the CLI in a sandbox and wait for it. */
+export function runCli(
+  env: Sandbox,
+  args: string[],
+  extraEnv: NodeJS.ProcessEnv = {},
+): { code: number; stdout: string; stderr: string } {
+  const { command, args: argv, ...options } = cli(env, args, extraEnv);
+  const r = spawnSync(command, argv, { ...options, encoding: 'utf-8', timeout: 30_000 });
+  return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
 export interface DaemonHandle {
@@ -154,17 +180,15 @@ function installReaper(): void {
  * client calls (via `env.port`) and spawned CLI invocations (which read `STRING_PORT` from
  * `env.base`) target this exact daemon. Throws only if no attempt comes up — a broken environment.
  */
-export async function startDaemon(env: DaemonEnv, extraEnv: NodeJS.ProcessEnv = {}): Promise<DaemonHandle> {
+export async function startDaemon(env: Sandbox, extraEnv: NodeJS.ProcessEnv = {}): Promise<DaemonHandle> {
   installReaper();
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const port = await freePort();
     env.port = port;
     env.base.STRING_PORT = String(port);
-    // Adopting agent homes from disk is off unless a test asks for it with STRING_NO_AGENT_RECOVERY=0.
-    const spawnEnv = { STRING_NO_AGENT_RECOVERY: '1', ...env.base, ...extraEnv };
-    assertIsolatedEnv(spawnEnv); // never start a daemon against a live port or the real ~/.string
-    const child = spawn('npx', ['tsx', CLI, '--daemon', 'foreground', String(port)], {
-      env: spawnEnv,
+    const { command, args, ...options } = cli(env, ['--daemon', 'foreground', String(port)], extraEnv);
+    const child = spawn(command, args, {
+      ...options,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });

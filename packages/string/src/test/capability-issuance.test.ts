@@ -6,52 +6,12 @@
  */
 import fs from 'fs';
 import http from 'http';
-import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { spawnSync } from 'child_process';
 import * as client from '@string-os/client';
 import { assert, section } from './runner.js';
-import { startDaemon, assertIsolatedEnv, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
+import { runCli, sandbox, startDaemon } from './daemon-harness.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.resolve(__dirname, '../cli.ts');
 const HOUR = 60 * 60 * 1000;
-
-interface Env {
-  root: string;
-  port: number;
-  base: NodeJS.ProcessEnv;
-}
-
-function makeEnv(): Env {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-capissue-'));
-  const port = HARNESS_PLACEHOLDER_PORT; // overwritten by startDaemon() with a verified free port (see #91); never 0 (would resolve to live 3923)
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) {
-    if (key.startsWith('STRING_')) delete inherited[key];
-  }
-  const base: NodeJS.ProcessEnv = {
-    ...inherited,
-    HOME: root,
-    STRING_DATA_DIR: path.join(root, 'daemon'),
-    STRING_CONFIG: path.join(root, 'config.json'),
-    STRING_PORT: String(port),
-    STRING_LOG: '0',
-    STRING_NO_AGENT_RECOVERY: '1',
-  };
-  return { root, port, base };
-}
-
-function runCli(env: Env, args: string[]): { code: number; stdout: string; stderr: string } {
-  assertIsolatedEnv(env.base); // never let a CLI child resolve the live daemon / real ~/.string
-  const r = spawnSync('npx', ['tsx', CLI, ...args], {
-    env: env.base,
-    encoding: 'utf-8',
-    timeout: 30_000,
-  });
-  return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
-}
 
 function rawGet(port: number, urlPath: string): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
@@ -70,7 +30,7 @@ function rawGet(port: number, urlPath: string): Promise<{ status: number; body: 
 }
 
 await section('issuance — HTTP mint feeds fs live (no restart, no seeding)', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     await client.ensureAgent(env.port, { id: 'ws', home: path.join(env.root, 'ws-home') });
@@ -95,7 +55,7 @@ await section('issuance — HTTP mint feeds fs live (no restart, no seeding)', a
 });
 
 await section('issuance — mint validation over HTTP', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     await client.ensureAgent(env.port, { id: 'ws' });
@@ -122,7 +82,7 @@ await section('issuance — mint validation over HTTP', async () => {
 });
 
 await section('issuance — list has no secrets; revoke kills fs access; presigned single-use', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     await client.ensureAgent(env.port, { id: 'ws', home: path.join(env.root, 'ws-home') });
@@ -162,7 +122,7 @@ await section('issuance — list has no secrets; revoke kills fs access; presign
 });
 
 await section('issuance — shell mint verb (CLI e2e): mint, use, list, revoke', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     await client.ensureAgent(env.port, { id: 'eve', home: path.join(env.root, 'eve-home') });

@@ -8,53 +8,24 @@
  */
 import fs from 'fs';
 import http from 'http';
-import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as client from '@string-os/client';
 import { assert, section } from './runner.js';
-import { startDaemon, HARNESS_PLACEHOLDER_PORT } from './daemon-harness.js';
+import { sandbox, startDaemon, type Sandbox } from './daemon-harness.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_VERSION = (
   JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf-8')) as { version: string }
 ).version;
 
-interface Env {
-  root: string;
-  dataDir: string;
-  port: number;
-  base: NodeJS.ProcessEnv;
-}
-
-function makeEnv(): Env {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'string-describe-'));
-  const dataDir = path.join(root, 'daemon');
-  const port = HARNESS_PLACEHOLDER_PORT; // overwritten by startDaemon() with a verified free port (see #91); never 0 (would resolve to live 3923)
-  // Hermetic env: strip inherited STRING_* vars (a host session may export
-  // e.g. STRING_AGENT_ID), then set the test-owned values.
-  const inherited: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(inherited)) {
-    if (key.startsWith('STRING_')) delete inherited[key];
-  }
-  const base: NodeJS.ProcessEnv = {
-    ...inherited,
-    HOME: root,
-    STRING_DATA_DIR: dataDir,
-    STRING_CONFIG: path.join(root, 'config.json'),
-    STRING_PORT: String(port),
-    STRING_LOG: '0',
-  };
-  return { root, dataDir, port, base };
-}
-
-function writeInstanceConfig(env: Env, contents: unknown): void {
+function writeInstanceConfig(env: Sandbox, contents: unknown): void {
   fs.mkdirSync(env.dataDir, { recursive: true });
   fs.writeFileSync(path.join(env.dataDir, 'daemon.json'), JSON.stringify(contents));
 }
 
 await section('describe — default (unconfigured) instance', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   const daemon = await startDaemon(env);
   try {
     const desc = await client.describe(env.port);
@@ -90,7 +61,7 @@ await section('describe — default (unconfigured) instance', async () => {
 });
 
 await section('describe — instance identity from daemon.json', async () => {
-  const env = makeEnv();
+  const env = sandbox();
   writeInstanceConfig(env, { instance_label: 'live-main', role: 'production' });
   const daemon = await startDaemon(env);
   try {
