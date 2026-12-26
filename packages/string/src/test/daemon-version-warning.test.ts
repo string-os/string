@@ -14,6 +14,8 @@ import { assert, section } from './runner.js';
 const cli = fileURLToPath(new URL('../cli.ts', import.meta.url));
 const nodeArgs = ['--import', 'tsx', cli];
 const run = promisify(execFile);
+// Other test files block this process with spawnSync: 8 s on an idle machine, over 15 s on a busy one.
+const SLOW_MS = 90_000;
 
 await section('older daemon — advisory only, at most once a day per CLI or MCP version mismatch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'string-version-warning-'));
@@ -50,7 +52,7 @@ await section('older daemon — advisory only, at most once a day per CLI or MCP
     if (!address || typeof address === 'string') throw new Error('Expected a loopback test port.');
     const env = { STRING_ROOT: root, STRING_PORT: String(address.port) };
     assertIsolatedEnv(env);
-    const runCli = (...args: string[]) => run(process.execPath, [...nodeArgs, ...args], { env, timeout: 15_000 });
+    const runCli = (...args: string[]) => run(process.execPath, [...nodeArgs, ...args], { env, timeout: SLOW_MS });
     const invokes = await Promise.all([
       runCli('--json', 'main', '/info'),
       runCli('--json', 'main', '/info'),
@@ -73,7 +75,7 @@ await section('older daemon — advisory only, at most once a day per CLI or MCP
     const mcpErrors: Error[] = [];
     mcp.onerror = error => mcpErrors.push(error);
     try {
-      await mcp.connect(transport, { timeout: 15_000 });
+      await mcp.connect(transport, { timeout: SLOW_MS });
       const result = await mcp.callTool({ name: 'string', arguments: { topic: 'main', cmd: '/info' } });
       assert(JSON.stringify(result).includes('stub answer') && mcpErrors.length === 0,
         'stdio MCP initializes and calls a tool with clean protocol output');
