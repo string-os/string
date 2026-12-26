@@ -52,6 +52,7 @@ function makeEnv(): Env {
   }
   const base: NodeJS.ProcessEnv = {
     ...inherited,
+    HOME: root,
     STRING_DATA_DIR: dataDir,
     STRING_CONFIG: configFile,
     STRING_PORT: String(port),

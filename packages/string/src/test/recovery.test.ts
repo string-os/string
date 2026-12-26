@@ -47,7 +47,7 @@ function plantAgentHome(env: Env, id: string): void {
 }
 
 await section('recovery — default: daemon adopts agent homes under ~/.string/agents', async () => {
-  const env = makeEnv();
+  const env = makeEnv({ STRING_NO_AGENT_RECOVERY: '0' });
   plantAgentHome(env, 'ghost');
   const daemon = await startDaemon(env);
   try {

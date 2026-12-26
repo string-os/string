@@ -56,7 +56,8 @@ await section('STRING_ROOT — one switch isolates config + registry + homes fro
   // startDaemon() installs an OS-assigned free port (see #91); rootEnv's placeholder is overwritten.
   const env = rootEnv(root, HARNESS_PLACEHOLDER_PORT);
   const denv = { port: 0, base: env };
-  const daemon = await startDaemon(denv);
+  // Recovery stays on, so that this also proves it looks under STRING_ROOT only.
+  const daemon = await startDaemon(denv, { STRING_NO_AGENT_RECOVERY: '0' });
   const port = denv.port;
   try {
     assert(await client.ping(port), 'daemon up under STRING_ROOT');
@@ -100,5 +101,33 @@ await section('STRING_ROOT — one switch isolates config + registry + homes fro
   } finally {
     daemon.stop();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+await section('test harness — refuses an environment that can reach the real ~/.string', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'string-harness-'));
+  const real = os.homedir();
+  const link = path.join(dir, 'link');
+  fs.symlinkSync(real, link);
+  const refused = (env: NodeJS.ProcessEnv): boolean => {
+    try {
+      assertIsolatedEnv({ STRING_PORT: String(HARNESS_PLACEHOLDER_PORT), ...env });
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const data = path.join(dir, 'daemon');
+  try {
+    assert(refused({ HOME: real, STRING_DATA_DIR: data }), 'STRING_DATA_DIR alone is not isolation');
+    assert(refused({ STRING_DATA_DIR: data }), 'nor is it without HOME');
+    assert(refused({ HOME: link, STRING_DATA_DIR: data }), 'a symlink to the real home is the real home');
+    for (const name of ['STRING_ROOT', 'STRING_DATA_DIR', 'STRING_CONFIG', 'STRING_HOME']) {
+      assert(refused({ HOME: dir, [name]: path.join(link, '.string', 'x') }), `${name} inside the real ~/.string is refused`);
+    }
+    assert(!refused({ HOME: dir, STRING_DATA_DIR: data }), 'a sandbox HOME is accepted');
+    assert(!refused({ HOME: real, STRING_ROOT: dir }), 'a sandbox STRING_ROOT is accepted');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

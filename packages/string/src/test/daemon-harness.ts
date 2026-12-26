@@ -25,6 +25,7 @@
  */
 import http from 'http';
 import os from 'os';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
@@ -49,6 +50,14 @@ export const HARNESS_PLACEHOLDER_PORT = 59999;
 /** The live shared daemon ports on this box. A test must NEVER target them (2026-10-03 incident). */
 const LIVE_PORTS = new Set([3923, 3100, 3931]);
 
+/** The path with symlinks resolved, also when its last parts do not exist yet. */
+function realPath(p: string): string {
+  const full = path.resolve(p);
+  if (fs.existsSync(full)) return fs.realpathSync(full);
+  const parent = path.dirname(full);
+  return parent === full ? full : path.join(realPath(parent), path.basename(full));
+}
+
 /**
  * Throw unless `base` is safe to run a test daemon / CLI child against. This is the backstop for the
  * whole 3923-fallback class: `resolveDaemonPort` already turns an invalid STRING_PORT into a hard
@@ -67,28 +76,25 @@ export function assertIsolatedEnv(base: NodeJS.ProcessEnv): void {
   if (LIVE_PORTS.has(n)) {
     throw new Error(`test env not isolated: STRING_PORT=${n} is a LIVE shared daemon port; tests must never target it.`);
   }
-  // State: the daemon/CLI must resolve a sandbox, never the real ~/.string. If STRING_ROOT or
-  // STRING_DATA_DIR is set, it is the sandbox base (must be outside ~/.string); if NEITHER is set,
-  // resolution falls back to HOME/.string, so HOME must be a sandbox, not the real home.
-  const realString = path.join(os.homedir(), '.string');
-  const underRealString = (p?: string): boolean => {
-    if (!p || !p.trim()) return false;
-    const rel = path.relative(realString, path.resolve(p.trim()));
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-  };
-  const root = base.STRING_ROOT?.trim();
-  const dataDir = base.STRING_DATA_DIR?.trim();
-  if (underRealString(root) || underRealString(dataDir)) {
-    throw new Error(`test env not isolated: STRING_ROOT/STRING_DATA_DIR resolves inside the real ${realString}.`);
-  }
-  if (!root && !dataDir) {
-    const home = base.HOME?.trim();
-    if (!home || path.resolve(home) === path.resolve(os.homedir())) {
-      throw new Error(
-        `test env not isolated: no STRING_ROOT/STRING_DATA_DIR set and HOME is the real home, ` +
-          `so the daemon would use the real ${realString}.`,
-      );
+  // State: the daemon/CLI must resolve a sandbox, never the real ~/.string.
+  const realHome = realPath(os.homedir());
+  const realString = realPath(path.join(realHome, '.string'));
+  for (const name of ['STRING_ROOT', 'STRING_DATA_DIR', 'STRING_CONFIG', 'STRING_HOME']) {
+    const value = base[name]?.trim();
+    if (!value) continue;
+    const rel = path.relative(realString, realPath(value));
+    if (rel === '' || (rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel))) {
+      throw new Error(`test env not isolated: ${name} resolves inside the real ${realString}.`);
     }
+  }
+  // STRING_ROOT moves all state. STRING_DATA_DIR moves only the registry: the daemon still adopts
+  // every agent home in HOME/.string/agents and sweeps its events. So one of these two must move.
+  const home = base.HOME?.trim();
+  if (!base.STRING_ROOT?.trim() && (!home || realPath(home) === realHome)) {
+    throw new Error(
+      `test env not isolated: no STRING_ROOT set and HOME is the real home, so the daemon would use ` +
+        `the agents in the real ${realString}. STRING_DATA_DIR alone does not prevent that.`,
+    );
   }
 }
 
@@ -154,7 +160,8 @@ export async function startDaemon(env: DaemonEnv, extraEnv: NodeJS.ProcessEnv = 
     const port = await freePort();
     env.port = port;
     env.base.STRING_PORT = String(port);
-    const spawnEnv = { ...env.base, ...extraEnv };
+    // Adopting agent homes from disk is off unless a test asks for it with STRING_NO_AGENT_RECOVERY=0.
+    const spawnEnv = { STRING_NO_AGENT_RECOVERY: '1', ...env.base, ...extraEnv };
     assertIsolatedEnv(spawnEnv); // never start a daemon against a live port or the real ~/.string
     const child = spawn('npx', ['tsx', CLI, '--daemon', 'foreground', String(port)], {
       env: spawnEnv,

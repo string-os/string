@@ -20,6 +20,7 @@ await section('log — webhook tokens stay out of it', async () => {
     port: HARNESS_PLACEHOLDER_PORT,
     base: {
       ...inherited,
+      HOME: root,
       STRING_DATA_DIR: path.join(root, 'daemon'),
       STRING_CONFIG: path.join(root, 'config.json'),
       STRING_NO_AGENT_RECOVERY: '1',
