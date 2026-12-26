@@ -43,6 +43,9 @@ await section('log — webhook tokens stay out of it', async () => {
     await call(env.port, 'POST', `/x${hook}`);   // wrong prefix
     await call(env.port, 'POST', `/${hook}`);    // doubled slash
     await call(env.port, 'POST', `/%77ebhook/${token}`);
+    for (const known of ['agents', 'sessions', 'events', 'capabilities', 'fs', 'exec', 'mcp', 'health']) {
+      await call(env.port, 'GET', `/${known}${hook}`);   // a known route in front of it
+    }
     assert((await call(env.port, 'POST', `/webhook\\${token}`, {}, 'hi')).status === 202,
       'a backslash reaches the webhook route too');
 
@@ -59,7 +62,7 @@ await section('log — webhook tokens stay out of it', async () => {
     await until(() => read().includes('path=/health'));
     const text = read();
     assert(text.includes('path=/health'), 'requests are logged');
-    assert(text.includes('path=/webhook/<token>'), 'a webhook call is logged without its token');
+    assert(text.includes('path=/webhook/:token'), 'a webhook call is logged without its token');
     assert(text.includes('webhook.event agentId=a'), 'the log still says which agent got the event');
     assert(!text.includes(token), 'the token is nowhere in the log');
     assert(/ exec agentId=a topic=main cmd=\/set /.test(text) && text.includes('topic=bash:t cmd=<text>'),
@@ -88,6 +91,18 @@ await section('log — files from an older version are tightened, rotation keeps
     assert(fs.readFileSync(`${file}.1`, 'utf-8') === 'old\n', 'the log rotated');
     assert(mode(file) === '600' && mode(`${file}.1`) === '600', 'new and rotated file keep the mode');
     log.close();
+
+    const lines: string[] = [];
+    const print = console.error;
+    console.error = (line: string) => { lines.push(line); };
+    try {
+      const taken = path.join(dir, 'taken');
+      fs.mkdirSync(path.join(taken, 'stringd.log'), { recursive: true });   // cannot be opened as a file
+      createLogger({ enabled: true, dir: taken, stdout: false }).info('one');
+    } finally {
+      console.error = print;
+    }
+    assert(lines.some((line) => line.includes('logging is off')), 'a log that cannot be opened is reported and the daemon goes on');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

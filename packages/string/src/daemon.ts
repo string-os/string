@@ -337,12 +337,22 @@ function loggedCmd(cmd: string): string {
 }
 
 /**
- * What the log keeps of a path. A webhook URL is a credential, and a mistyped one
- * still holds the token, so only the routes named here are logged as they came.
+ * What the log keeps of a path: the route, never the parts the caller filled in.
+ * A webhook URL is a credential, and a mistyped one still holds the token.
  */
-function loggedPath(pathname: string): string {
-  if (/^\/(agents|sessions|events|capabilities|fs|exec|mcp|describe|health|shutdown)(\/|$)/.test(pathname)) return pathname;
-  return pathname.startsWith('/webhook/') ? '/webhook/<token>' : '<unknown>';
+const LOGGED_ROUTES: [RegExp, string][] = [
+  [/^\/(agents|sessions|capabilities|exec|mcp|describe|health|shutdown|events\/stream|events\/count)$/, ''],
+  [/^\/webhook\//, '/webhook/:token'],
+  [/^\/agents\/.*\/webhook$/, '/agents/:id/webhook'],
+  [/^\/agents\//, '/agents/:id'],
+  [/^\/events\/.*\/ack$/, '/events/:id/ack'],
+  [/^\/sessions\//, '/sessions/:topic'],
+  [/^\/capabilities\//, '/capabilities/:id'],
+  [/^\/fs(\/|$)/, '/fs/*'],
+];
+function loggedRoute(pathname: string): string {
+  const route = LOGGED_ROUTES.find(([pattern]) => pattern.test(pathname));
+  return route ? route[1] || pathname : '<unknown>';
 }
 
 /** What the log keeps of an exception: its kind and place. The message can quote a command, a URL or a body. */
@@ -1585,7 +1595,7 @@ function createServer(): http.Server {
     const method = req.method ?? 'GET';
 
     const reqUserId = req.headers['x-agent-id'] as string | undefined;
-    log.info('request', { method, path: loggedPath(pathname), agentId: reqUserId ?? '' });
+    log.info('request', { method, path: loggedRoute(pathname), agentId: reqUserId ?? '' });
 
     try {
       // ── System plane: fs verbs (capability-gated) ──

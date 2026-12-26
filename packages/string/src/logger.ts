@@ -49,18 +49,24 @@ class FileLogger {
     this.maxSize = opts.maxSize ?? 10 * 1024 * 1024;
     this.toStdout = opts.stdout ?? true;
 
-    // Owner only: the log names agents, folders and commands. The mode options apply
-    // to new files, so files left by an older version are tightened here.
+    // Owner only. The mode applies to new files, so a file left by an older version is
+    // tightened here. If that fails, this throws and nothing is logged.
     fs.mkdirSync(opts.dir, { recursive: true, mode: 0o700 });
-    for (const file of [this.filePath, this.filePath + '.1']) {
-      try {
-        fs.chmodSync(file, 0o600);
-      } catch (e) {
-        const { code } = e as NodeJS.ErrnoException;
-        if (code !== 'ENOENT') console.error(`[log] ${file} may be readable by other users: cannot change its mode (${code})`);
-      }
+    const fd = fs.openSync(this.filePath, 'a', 0o600);
+    try {
+      fs.fchmodSync(fd, 0o600);
+    } catch (e) {
+      fs.closeSync(fd);
+      throw e;
     }
-    this.stream = fs.createWriteStream(this.filePath, { flags: 'a', mode: 0o600 });
+    this.stream = fs.createWriteStream(this.filePath, { fd });
+    const backup = this.filePath + '.1';
+    try {
+      fs.chmodSync(backup, 0o600);
+    } catch (e) {
+      const { code } = e as NodeJS.ErrnoException;
+      if (code !== 'ENOENT') console.error(`[log] ${backup} may be readable by other users: cannot change its mode (${code})`);
+    }
   }
 
   private rotate(): void {
@@ -111,5 +117,10 @@ export type Logger = typeof noopLogger;
 
 export function createLogger(opts: LoggerOptions): Logger {
   if (!opts.enabled) return noopLogger;
-  return new FileLogger(opts);
+  try {
+    return new FileLogger(opts);
+  } catch (e) {
+    console.error(`[log] logging is off: cannot open an owner-only log in ${opts.dir} (${(e as NodeJS.ErrnoException).code})`);
+    return noopLogger;
+  }
 }
