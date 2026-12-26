@@ -52,6 +52,7 @@ import { CapabilityStore, FS_VERBS, normalizeFsPath, type FsVerb, type VerifyFai
 import { STRING_VERSION } from './version.js';
 import { stringRoot } from './config.js';
 import { reapTick, type StallState } from './event-stream-reaper.js';
+import { refuseRequest } from './request-guard.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1542,12 +1543,10 @@ async function handleFs(req: http.IncomingMessage, res: http.ServerResponse, url
 
 function createServer(): http.Server {
   return http.createServer(async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Agent-Id, Authorization');
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
+    const refused = refuseRequest(req);
+    if (refused) {
+      log.error('request.refused', { reason: refused });
+      sendJson(res, 403, { error: `refused: ${refused}` });
       return;
     }
 

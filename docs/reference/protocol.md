@@ -14,7 +14,7 @@ title: stringd Protocol v0.1
 
 `stringd` is a **single-agent, loopback-only** daemon. The protocol is designed around these assumptions — conforming implementations MUST NOT loosen them without an explicit versioned extension.
 
-1. **Loopback only.** The daemon binds `127.0.0.1`. It is not a network service. Do not put it behind a reverse proxy, do not expose it in a shared container, do not publish the port. CORS is permissive for local-tooling convenience, not as a security boundary.
+1. **Loopback only.** The daemon binds `127.0.0.1`. It is not a network service. Do not put it behind a reverse proxy, do not expose it in a shared container, do not publish the port. Web pages in the user's browser can reach the loopback address too; the daemon refuses their requests (see below).
 2. **`X-Agent-Id` is identity, not authentication.** It selects which agent record a request operates under. Any process on the loopback interface can set any value. The trust assumption is "same host, same OS user" — processes on the same machine running as the same UID are trusted to not lie to each other.
 3. **No general per-request signing or token auth.** `/health` and `/shutdown` accept any caller. A hostile local process can shut the daemon down; this is equivalent to sending `SIGTERM`, which such a process could already do. Local webhooks are the exception: their URL contains an agent-specific random token so unrelated local posts do not accidentally land in an agent inbox.
 4. **Request body cap.** The daemon rejects bodies larger than 10 MiB to prevent trivial OOM. Clients SHOULD NOT send JSON payloads anywhere near this bound.
@@ -46,7 +46,10 @@ X-Agent-Id: <agent_id>
 
 Endpoints that do not require an agent (`/agents`, `/health`, `/shutdown`) ignore this header if present.
 
-CORS is permissive: the daemon sends `Access-Control-Allow-Origin: *` and `Access-Control-Allow-Headers: Content-Type, X-Agent-Id` on every response, and responds to `OPTIONS` preflight with `204 No Content`. Clients should not rely on CORS for security — `stringd` is intended for loopback only.
+The daemon answers `403` before any route, and sends no CORS headers, when a request:
+
+- carries an `Origin` header, or a `Sec-Fetch-Site` header other than `none`. Browsers add these for web pages; command-line and MCP clients do not.
+- names a `Host` other than `127.0.0.1`, `localhost` or `[::1]`, with any port. `POST /webhook/:token` is exempt, because its URL holds a secret.
 
 All request bodies, where present, MUST be `Content-Type: application/json`, except `POST /webhook/:token`, which accepts text.
 
