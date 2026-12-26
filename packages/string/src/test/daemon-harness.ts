@@ -29,11 +29,11 @@
  *     with every path in one new temporary directory, and a daemon the CLI starts itself inherits it.
  */
 import http from 'http';
-import os from 'os';
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn, spawnSync } from 'child_process';
+import { resolveDaemonPort } from '../config.js';
+import { accountString, tempDir, within } from './isolate.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.resolve(__dirname, '../cli.ts');
@@ -52,14 +52,6 @@ const PLACEHOLDER_PORT = 59999;
 /** The live shared daemon ports on this box. A test must NEVER target them (2026-10-03 incident). */
 const LIVE_PORTS = new Set([3923, 3100, 3931]);
 
-/** The path with symlinks resolved, also when its last parts do not exist yet. */
-function realPath(p: string): string {
-  const full = path.resolve(p);
-  if (fs.existsSync(full)) return fs.realpathSync(full);
-  const parent = path.dirname(full);
-  return parent === full ? full : path.join(realPath(parent), path.basename(full));
-}
-
 export interface Sandbox {
   /** The temporary directory that holds everything; also HOME and the working directory. */
   root: string;
@@ -72,7 +64,7 @@ export interface Sandbox {
 
 /** A new sandbox. Only PATH comes from outside. The test removes `root` when it is done. */
 export function sandbox(settings: NodeJS.ProcessEnv = {}): Sandbox {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'string-test-'));
+  const root = tempDir('string-test-');
   const dataDir = path.join(root, 'daemon');
   const configFile = path.join(root, 'config.json');
   const base: NodeJS.ProcessEnv = {
@@ -92,24 +84,21 @@ export function sandbox(settings: NodeJS.ProcessEnv = {}): Sandbox {
 /**
  * How to start the CLI in a sandbox. Last wall: throws if the sandbox itself lies in the ~/.string of
  * the account (from the account entry, not from HOME), if a path setting leads out of the sandbox, or
- * if the port is a live one.
+ * if the port is missing, invalid or a live one.
  */
 export function cli(env: Sandbox, args: string[], extraEnv: NodeJS.ProcessEnv = {}) {
   const childEnv = { ...env.base, ...extraEnv };
-  const within = (dir: string, p: string): boolean => {
-    const rel = path.relative(realPath(dir), realPath(p));
-    return rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel);
-  };
-  const accountString = path.join(os.userInfo().homedir, '.string');
   if (within(accountString, env.root)) throw new Error(`test sandbox ${env.root} lies in the real ${accountString}`);
   for (const name of ['HOME', 'STRING_ROOT', 'STRING_DATA_DIR', 'STRING_CONFIG', 'STRING_HOME', 'STRING_PROJECT_DIR']) {
     const value = childEnv[name];
-    if (name === 'HOME' ? !value || !within(env.root, value) : value && !within(env.root, value)) {
+    // A relative path counts from the working directory of the child.
+    if (value ? !within(env.root, path.resolve(env.root, value)) : name === 'HOME') {
       throw new Error(`test process not isolated: ${name}=${value} is outside the sandbox ${env.root}`);
     }
   }
-  if (LIVE_PORTS.has(Number(childEnv.STRING_PORT))) {
-    throw new Error(`test process not isolated: STRING_PORT=${childEnv.STRING_PORT} is a live shared daemon port`);
+  // Without a valid port the CLI would use the default, which is a live one.
+  if (!childEnv.STRING_PORT?.trim() || LIVE_PORTS.has(resolveDaemonPort(childEnv))) {
+    throw new Error(`test process not isolated: STRING_PORT=${childEnv.STRING_PORT} is unset or a live shared daemon port`);
   }
   return {
     command: process.execPath,

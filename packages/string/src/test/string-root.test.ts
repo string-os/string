@@ -18,6 +18,7 @@ import path from 'path';
 import * as client from '@string-os/client';
 import { assert, section } from './runner.js';
 import { cli, freePort, runCli, sandbox, startDaemon } from './daemon-harness.js';
+import { tempDir } from './isolate.js';
 
 function postText(port: number, token: string, text: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -106,7 +107,25 @@ await section('test harness — a test process cannot reach the real ~/.string',
       assert(refused({ [name]: account }) && refused({ [name]: link }), `${name} outside the sandbox is refused, also through a symlink`);
     }
     assert(refused({ HOME: undefined }), 'a missing HOME is refused');
-    assert(refused({ STRING_PORT: '3923' }), 'a live port is refused');
+    assert(!refused({ STRING_DATA_DIR: 'daemon' }), 'a relative path counts from the sandbox');
+    assert(refused({ STRING_DATA_DIR: '../daemon' }) && refused({ STRING_DATA_DIR: 'link' }), 'and is refused if it leads out');
+    for (const port of [undefined, '', ' ', '0', 'x', '70000', '3923', ' 3923 ']) {
+      assert(refused({ STRING_PORT: port }), `STRING_PORT=${JSON.stringify(port)} is refused`);
+    }
+    const tmp = process.env.TMPDIR;
+    for (const from of [account, link]) {
+      let message = '';
+      process.env.TMPDIR = path.join(from, '.string', 'no-such-directory');
+      try {
+        tempDir('x-');
+      } catch (e) {
+        message = (e as Error).message;
+      } finally {
+        if (tmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = tmp;
+      }
+      assert(message.includes('lies in the real'), 'a TMPDIR in the real ~/.string is refused before anything is created');
+    }
   } finally {
     fs.rmSync(env.root, { recursive: true, force: true });
   }
@@ -117,14 +136,24 @@ await section('test harness — a daemon that the CLI starts itself stays in the
   const port = await freePort();
   env.base.STRING_PORT = String(port);
   fs.mkdirSync(path.join(env.root, '.string', 'agents', 'ghost'), { recursive: true });
+  // The port was free a moment ago, but only this label proves that the daemon there is ours.
+  const label = path.basename(env.root);
+  fs.mkdirSync(env.dataDir);
+  fs.writeFileSync(path.join(env.dataDir, 'daemon.json'), JSON.stringify({ instance_label: label, role: 'test' }));
+  const ours = async (): Promise<boolean> =>
+    (await client.describe(port).catch(() => null))?.instance?.instance_label === label;
   try {
-    const add = runCli(env, ['agent', 'add', 'auto']);
-    assert(add.code === 0, `the CLI starts a daemon from the sandbox directory. stderr: ${add.stderr}`);
-    const agents = JSON.parse(fs.readFileSync(path.join(env.dataDir, 'agents.json'), 'utf-8')) as Array<{ id: string; home: string }>;
-    assert(agents.some(a => a.id === 'auto') && !agents.some(a => a.id === 'ghost'), 'it uses the sandbox registry and inherits the recovery setting');
-    assert(agents.every(a => a.home === path.join(env.root, '.string', 'agents', a.id)), 'and the sandbox agent homes');
+    const start = runCli(env, ['--daemon', 'start']);
+    const started = start.code === 0 && await ours();
+    assert(started, `the CLI starts a daemon from the sandbox directory. stderr: ${start.stderr}`);
+    if (started) {
+      assert(runCli(env, ['agent', 'add', 'auto']).code === 0, 'agent add ok');
+      const agents = JSON.parse(fs.readFileSync(path.join(env.dataDir, 'agents.json'), 'utf-8')) as Array<{ id: string; home: string }>;
+      assert(agents.some(a => a.id === 'auto') && !agents.some(a => a.id === 'ghost'), 'it uses the sandbox registry and inherits the recovery setting');
+      assert(agents.every(a => a.home === path.join(env.root, '.string', 'agents', a.id)), 'and the sandbox agent homes');
+    }
   } finally {
-    runCli(env, ['--daemon', 'stop']);
+    if (await ours()) runCli(env, ['--daemon', 'stop']);
     fs.rmSync(env.root, { recursive: true, force: true });
   }
 });
