@@ -20,6 +20,7 @@ import { encodeBody } from './cli-args.js';
 import { resolveAgentId, resolveDaemonPort } from './config.js';
 import { agentHelp, eventHelp, systemHelp } from './commands/management.js';
 import { STRING_VERSION } from './version.js';
+import { warnIfOlderDaemon } from './daemon-version-warning.js';
 
 /**
  * Terse-path agent provisioning: ensure the agent exists WITHOUT clobbering a
@@ -64,6 +65,26 @@ function invocationProjectDir(): string {
 
 // ─── Daemon auto-start ───────────────────────────────────────────────────────
 
+async function runningDaemon(port: number): Promise<{ version?: unknown } | null> {
+  try {
+    const health = await client.health(port);
+    return { version: health?.version };
+  } catch {
+    // Older health endpoints may return 200 without a JSON body. Keep the
+    // status-only liveness check in that case so we still reuse the daemon.
+    return await client.ping(port) ? {} : null;
+  }
+}
+
+async function ensureDaemon(port: number, entryPoint: 'cli' | 'mcp' = 'cli'): Promise<void> {
+  const daemon = await runningDaemon(port);
+  if (daemon) {
+    await warnIfOlderDaemon(port, daemon.version, entryPoint);
+    return;
+  }
+  await autoStartDaemon(port);
+}
+
 async function autoStartDaemon(port: number): Promise<void> {
   const cliPath = fileURLToPath(import.meta.url);
   const isTsSource = cliPath.endsWith('.ts');
@@ -96,10 +117,7 @@ async function execOneShot(
   const port = resolveDaemonPort();
   const agentId = resolveAgentId(agentFlag);
 
-  if (!await client.ping(port)) {
-    await autoStartDaemon(port);
-  }
-
+  await ensureDaemon(port);
   await ensureAgentTerse(port, agentId);
   const result = await client.exec(port, agentId, topic, body);
 
@@ -117,10 +135,7 @@ async function enterRepl(
   const port = resolveDaemonPort();
   const agentId = resolveAgentId(agentFlag);
 
-  if (!await client.ping(port)) {
-    await autoStartDaemon(port);
-  }
-
+  await ensureDaemon(port);
   await ensureAgentTerse(port, agentId);
 
   const isTTY = process.stdin.isTTY ?? false;
@@ -190,9 +205,7 @@ async function enterRepl(
 async function cmdMcp(agentId: string): Promise<void> {
   const port = resolveDaemonPort();
 
-  if (!await client.ping(port)) {
-    await autoStartDaemon(port);
-  }
+  await ensureDaemon(port, 'mcp');
   await ensureAgentTerse(port, agentId);
 
   // Dynamic imports keep the heavy MCP SDK out of the cold-start path for
@@ -280,7 +293,9 @@ async function cmdDaemon(args: string[]): Promise<void> {
 
   switch (sub) {
     case 'start': {
-      if (await client.ping(port)) {
+      const daemon = await runningDaemon(port);
+      if (daemon) {
+        await warnIfOlderDaemon(port, daemon.version, 'cli');
         console.log(`stringd already running on port ${port}`);
         return;
       }
