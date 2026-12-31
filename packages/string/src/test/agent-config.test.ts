@@ -127,6 +127,36 @@ await section('config — resolveAgentId precedence', async () => {
   });
 });
 
+await section('config — warn only when global agent is the fallback', async () => {
+  withProjectConfig((root) => {
+    const previousRoot = process.env.STRING_ROOT;
+    process.env.STRING_ROOT = path.join(root, 'global');
+    const warnings: string[] = [];
+    const warn = (id: string) => warnings.push(id);
+    try {
+      setCurrentAgent('global-agent');
+      assert(resolveAgentId(null, warn) === 'global-agent', 'global agent is still selected');
+      assert(warnings.join(',') === 'global-agent', 'global selection is reported');
+
+      process.env.STRING_AGENT_ID = 'env-agent';
+      assert(resolveAgentId(null, warn) === 'env-agent', 'env agent is selected');
+      assert(resolveAgentId('flag-agent', warn) === 'flag-agent', 'flag agent is selected');
+      delete process.env.STRING_AGENT_ID;
+      setCurrentAgent('project-agent', 'project');
+      assert(resolveAgentId(null, warn) === 'project-agent', 'project agent is selected');
+      process.env.STRING_CONFIG = path.join(root, 'global', 'config.json');
+      assert(resolveAgentId(null, warn) === 'global-agent', 'explicit config is selected');
+      delete process.env.STRING_CONFIG;
+      process.env.STRING_ROOT = path.join(root, '.string');
+      assert(resolveAgentId(null, warn) === 'project-agent', 'same path still selected through project lookup');
+      assert(warnings.join(',') === 'global-agent', 'explicit sources produce no further warnings');
+    } finally {
+      if (previousRoot === undefined) delete process.env.STRING_ROOT;
+      else process.env.STRING_ROOT = previousRoot;
+    }
+  });
+});
+
 await section('config — project-local .string/config.json', async () => {
   withProjectConfig((root) => {
     const localDir = path.join(root, '.string');
