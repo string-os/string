@@ -1,5 +1,68 @@
 # Changelog
 
+## v0.1.16 (2027-01-01)
+
+**Security release. Please update.** In versions up to 0.1.15 a web page open
+in a browser on the same computer could send requests to the String daemon and
+run commands as the user.
+
+### Before you update: old events get deleted
+
+The new daemon deletes event files, starting as soon as it starts and then
+hourly:
+
+- handled (acked) events 7 days after they were acked
+  (`STRING_EVENT_RETENTION_DAYS`);
+- **events that were never acked, delivered or not, 30 days after they
+  arrived** (`STRING_EVENT_MAX_AGE_DAYS`).
+
+The Claude Code channel now acks an event as soon as it has handed it over, so
+such events count as handled and go after 7 days, also if nobody acted on them.
+
+There is no off switch. To keep events, set both variables to a large number
+(for example `36500`) in the environment the daemon starts in, or first back up
+the `events` folder in the home of every agent. `string agent list` shows the
+homes; the default is `~/.string/agents/<name>`. Do not set either variable to
+`0` or to an empty value: that deletes at once.
+
+### After updating
+
+1. Stop the old daemon: `string --daemon stop`. Updating the package or the
+   plugin does not replace a daemon that is already running.
+2. Delete old daemon logs, saved daemon output and journal lines. Earlier
+   versions could write webhook addresses and parts of commands into them.
+3. If others could have read those, or you visited pages you do not trust while
+   the daemon was running, renew your API keys and webhook addresses.
+
+### Fixes
+
+- The daemon accepts requests from local clients only: requests with an
+  `Origin` or `Sec-Fetch-Site` header, or with a `Host` that is not a loopback
+  name, are refused. Webhook addresses are exempt from the `Host` check.
+- The log no longer holds webhook tokens, command arguments or request bodies.
+  Log files are readable by the owner only.
+- The client warns when the running daemon is older than itself.
+
+### Also in this release
+
+This is the first npm release since 0.1.15 (June 2026), so it carries everything
+merged since then. Events now also record delivery, replays are marked, and
+clients can acknowledge them.
+
+- Capability tokens with file read, write and delete over HTTP, one-call agent
+  pairing and teardown, and `GET /describe`.
+- `STRING_ROOT` moves all persistent state; `--<field>-file` loads an action
+  field from a file; `--version` names the running build.
+- Command parsing fixes: quoted and multi-word arguments survive, and a
+  backslash outside quotes now escapes a following quote.
+- `/install` and `/uninstall` are safer to repeat. `/uninstall` now keeps the
+  files unless you pass `--purge`.
+- A messenger bridge (with the `crew-send` command) that connects
+  agents to a hub. Nothing changes unless you set it up.
+
+`@string-os/client`, `@string-os/compiler` and `@string-os/core` are published
+as 0.1.16 too: all packages now share one version.
+
 ## v0.1.3 (2026-05-08)
 
 Two reshapes to the action runtime and the topic system. **Breaking
