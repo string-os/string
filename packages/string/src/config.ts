@@ -168,9 +168,9 @@ export function configPath(): string {
 }
 
 /** Load the client config. Missing/corrupt file → empty config (back-compat). */
-export function loadClientConfig(): ClientConfig {
+export function loadClientConfig(file = configPath()): ClientConfig {
   try {
-    const data = JSON.parse(readFileSync(configPath(), 'utf-8'));
+    const data = JSON.parse(readFileSync(file, 'utf-8'));
     if (data && typeof data === 'object' && !Array.isArray(data)) {
       return data as ClientConfig;
     }
@@ -206,8 +206,8 @@ export function saveClientConfigToPath(file: string, patch: ClientConfig): void 
 }
 
 /** Get the configured current agent id, if any. */
-export function getCurrentAgent(): string | undefined {
-  const id = loadClientConfig().currentAgent;
+export function getCurrentAgent(file = configPath()): string | undefined {
+  const id = loadClientConfig(file).currentAgent;
   return id && id.trim() ? id.trim() : undefined;
 }
 
@@ -236,12 +236,16 @@ export function clearCurrentAgent(): void {
  *   agentFlag > STRING_AGENT_ID > STRING_CONFIG/current project config >
  *   global config > 'default'.
  */
-export function resolveAgentId(agentFlag?: string | null): string {
+export function resolveAgentId(agentFlag?: string | null, onGlobalFallback?: (agentId: string) => void): string {
   const flag = agentFlag?.trim();
   if (flag) return flag;
   const env = process.env.STRING_AGENT_ID?.trim();
   if (env) return env;
-  const current = getCurrentAgent();
-  if (current) return current;
+  const explicitOrProjectFile = process.env.STRING_CONFIG || projectConfigPath();
+  const current = getCurrentAgent(explicitOrProjectFile || globalConfigPath());
+  if (current) {
+    if (!explicitOrProjectFile) onGlobalFallback?.(current);
+    return current;
+  }
   return 'default';
 }

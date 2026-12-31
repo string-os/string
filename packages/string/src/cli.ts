@@ -528,7 +528,9 @@ function printHubCliHelp(name: string): boolean {
 }
 
 if (mcp) {
-  const agentId = resolveAgentId(agentFlag);
+  const agentId = resolveAgentId(agentFlag, id => {
+    process.stderr.write(`string: warning: channel agent ${JSON.stringify(id)} came from the global config fallback. Set --agent, STRING_AGENT_ID, or project currentAgent to select it explicitly.\n`);
+  });
   cmdMcp(agentId).catch(e => {
     process.stderr.write(`string: ${e.message}\n`);
     process.exit(1);
